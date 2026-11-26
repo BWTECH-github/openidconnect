@@ -69,10 +69,12 @@ class Client extends OpenIDConnectClient {
 		if ($openIdConfig === null) {
 			return;
 		}
+		// Teilweise gesetzte Konfiguration (occ setzt Schlüssel für Schlüssel, öffentliche
+		// Clients haben kein Geheimnis): fehlende Werte sind null statt einer Warnung
 		parent::__construct(
-			$openIdConfig['provider-url'],
-			$openIdConfig['client-id'],
-			$openIdConfig['client-secret']
+			$openIdConfig['provider-url'] ?? null,
+			$openIdConfig['client-id'] ?? null,
+			$openIdConfig['client-secret'] ?? null
 		);
 		$scopes = $openIdConfig['scopes'] ?? ['openid', 'profile', 'email'];
 		$this->addScope($scopes);

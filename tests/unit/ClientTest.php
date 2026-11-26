@@ -156,6 +156,24 @@ class ClientTest extends TestCase {
 	}
 
 	/**
+	 * Der Betrieb setzt die Konfiguration per occ Schlüssel für Schlüssel; dazwischen
+	 * fehlen Client-ID und Geheimnis. Das darf keine Warnungen ins Protokoll schreiben.
+	 */
+	public function testCtorWithPartialConfig(): void {
+		$this->config->method('getSystemValue')->willReturnCallback(static function ($key) {
+			return $key === 'openid-connect' ? ['provider-url' => 'https://example.net'] : null;
+		});
+		$this->client = $this->getMockBuilder(Client::class)
+			->setConstructorArgs([$this->config, $this->urlGenerator, $this->session, $this->logger, $this->clientService])
+			->onlyMethods(['fetchURL'])
+			->getMock();
+
+		self::assertEquals('https://example.net', $this->client->getProviderURL());
+		self::assertNull($this->client->getClientID());
+		self::assertNull($this->client->getClientSecret());
+	}
+
+	/**
 	 * @throws OpenIDConnectClientException
 	 */
 	public function testCtorInsecure(): void {
