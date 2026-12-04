@@ -16,6 +16,7 @@ Federate, ADFS, Azure AD, etc.) into owncloud.online as the primary login mechan
 - WebDAV/Sabre Bearer / PoP token authentication.
 - Automatic provisioning of unknown users on first login (configurable).
 - Optional automatic update of email and display name on each login.
+- Optional group sync from a provider claim (e.g. Entra app roles) on each login.
 - Optional automatic redirect from the owncloud.online login page to the IdP.
 - Front-channel logout endpoint for IdP-initiated logout.
 - RFC 8693 token exchange before introspection (e.g., refresh-token → access-token).
@@ -125,6 +126,44 @@ over from those versions keep the key, but it has no effect.
 
 `provisioning-claim` and `provisioning-attribute` together gate provisioning:
 the user is only created if the claim contains the listed attribute.
+
+### Group sync (roles from the provider)
+
+On every interactive login the groups listed in `map` follow the values of a
+claim, for example the app roles of a Microsoft Entra ID app registration.
+Also editable in *Administration → OpenID Connect → Groups from the provider*.
+
+```php
+'openid-connect' => [
+    // ...
+    'group-sync' => [
+        'claim' => 'roles',              // nested keys with dots, e.g. realm_access.roles (Keycloak)
+        'map'   => [
+            'Lehrkraft'    => 'Lehrkräfte',   // value in the claim => existing group
+            'Verwaltung'   => 'Verwaltung',
+            'Schulleitung' => 'Schulleitung',
+        ],
+    ],
+],
+```
+
+- Only the groups in `map` are managed: a matching value adds the account, a
+  missing one removes it. Other groups are never touched, no group is created
+  (the settings form refuses groups that do not exist).
+- The claim is read from the verified ID token first (Entra puts `roles` and
+  `groups` only there), then from the user info.
+- A missing claim means "no role": Entra omits `roles` when nothing is
+  assigned, and a revoked role must really end the access. If the sync fails,
+  the login is refused.
+- Use values only administrators of the provider can assign: app roles
+  (`roles`) or group object IDs. Never map display names of groups users can
+  create themselves (Teams, Microsoft 365 groups).
+- Desktop and mobile clients that sign in with bearer tokens keep the groups
+  of the last web login; the sync runs on the web login only.
+- Entra: define the app roles in the app registration (*App roles*), assign
+  them under *Enterprise applications → Users and groups*. With more than 200
+  groups Entra sends no `groups` claim at all (overage) - another reason to use
+  app roles.
 
 ## OCC commands
 

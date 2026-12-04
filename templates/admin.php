@@ -133,6 +133,19 @@
 		</fieldset>
 
 		<fieldset>
+			<legend><?php p($l->t('Groups from the provider')); ?></legend>
+			<p class="openidconnect-hint" id="openidconnect-group-sync-hint"><?php p($l->t('On every login the listed groups follow the values of the claim: with a matching value the account joins the group, without it the account leaves it. Other groups stay as they are. Use values only administrators of the provider can assign, e.g. app roles of Microsoft Entra ID (claim "roles") - never group names that users can choose themselves.')); ?></p>
+			<p>
+				<label for="openidconnect-group-sync-claim"><?php p($l->t('Claim with roles or groups')); ?></label>
+				<input type="text" id="openidconnect-group-sync-claim" name="group-sync-claim" placeholder="roles" aria-describedby="openidconnect-group-sync-hint" />
+			</p>
+			<p>
+				<label for="openidconnect-group-sync-map"><?php p($l->t('Mapping (one per line: value = group)')); ?></label>
+				<textarea id="openidconnect-group-sync-map" name="group-sync-map" rows="4" placeholder="Lehrkraft = Lehrkräfte"></textarea>
+			</p>
+		</fieldset>
+
+		<fieldset>
 			<legend><?php p($l->t('Tokens and user info')); ?></legend>
 			<p>
 				<label for="openidconnect-token-introspection-client-id"><?php p($l->t('Introspection client ID')); ?></label>

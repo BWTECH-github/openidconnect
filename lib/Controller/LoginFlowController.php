@@ -33,6 +33,7 @@ use OCA\OpenIdConnect\OpenIdConnectAuthModule;
 use OCA\OpenIdConnect\ProviderRequestException;
 use OCA\OpenIdConnect\Service\AccountLoginException;
 use OCA\OpenIdConnect\Service\AutoProvisioningService;
+use OCA\OpenIdConnect\Service\GroupSyncService;
 use OCA\OpenIdConnect\Service\UserLookupService;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http;
@@ -61,6 +62,7 @@ class LoginFlowController extends Controller {
 		private readonly Client $client,
 		private readonly ICacheFactory $memCacheFactory,
 		private readonly AutoProvisioningService $autoProvisioningService,
+		private readonly ?GroupSyncService $groupSync = null,
 	) {
 		parent::__construct($appName, $request);
 		if (!$userSession instanceof Session) {
@@ -163,6 +165,19 @@ class LoginFlowController extends Controller {
 
 		if ($this->autoProvisioningService->autoUpdateEnabled()) {
 			$this->autoProvisioningService->updateAccountInfo($user, $userInfo);
+		}
+
+		// Modified by BW-Tech GmbH on 2026-12-04: groups from a provider claim
+		// (e.g. Entra app roles) before the session starts. Without a working
+		// sync there is no login - a revoked role must not keep its access.
+		if ($this->groupSync !== null && $this->groupSync->enabled()) {
+			try {
+				$this->groupSync->sync($user, $openid->getIdTokenPayload(), $userInfo);
+			} catch (\Throwable $ex) {
+				$this->logger->error('OpenID::login: group sync failed: ' . \get_class($ex));
+				$openid->clearRedirectUrl();
+				return $this->loginFailedResponse($openid);
+			}
 		}
 
 		// trigger login process

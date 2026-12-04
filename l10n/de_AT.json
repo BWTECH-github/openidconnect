@@ -72,6 +72,13 @@
     "OpenID Connect needs a distributed memory cache (memcache.distributed in config.php). The configuration was not saved." : "OpenID Connect braucht einen verteilten Zwischenspeicher (memcache.distributed in config.php). Die Konfiguration wurde nicht gespeichert.",
     "OpenID Connect needs a distributed memory cache (memcache.distributed in config.php). Until it is set up, sign-in via OpenID Connect stays off." : "OpenID Connect braucht einen verteilten Zwischenspeicher (memcache.distributed in config.php). Bis er eingerichtet ist, bleibt die Anmeldung über OpenID Connect aus.",
     "Sign-in with the identity provider failed." : "Die Anmeldung beim Identitätsanbieter ist gescheitert.",
-    "The identity provider could not be reached or rejected the request. Please try again later or contact your administrator." : "Der Identitätsanbieter war nicht erreichbar oder hat die Anfrage abgelehnt. Versuche es bitte später erneut oder wende dich an deinen Administrator."
+    "The identity provider could not be reached or rejected the request. Please try again later or contact your administrator." : "Der Identitätsanbieter war nicht erreichbar oder hat die Anfrage abgelehnt. Versuche es bitte später erneut oder wende dich an deinen Administrator.",
+    "Groups from the provider" : "Gruppen vom Anbieter",
+    "Claim with roles or groups" : "Claim mit Rollen oder Gruppen",
+    "Mapping (one per line: value = group)" : "Zuordnung (eine je Zeile: Wert = Gruppe)",
+    "Group mapping, line %1$s: use \"value = group\"" : "Zuordnung der Gruppen, Zeile %1$s: bitte „Wert = Gruppe“",
+    "Group mapping: the group \"%1$s\" does not exist" : "Zuordnung der Gruppen: Die Gruppe „%1$s“ gibt es nicht",
+    "Group mapping needs both the claim and at least one line \"value = group\"" : "Für die Zuordnung der Gruppen braucht es den Claim und mindestens eine Zeile „Wert = Gruppe“",
+    "On every login the listed groups follow the values of the claim: with a matching value the account joins the group, without it the account leaves it. Other groups stay as they are. Use values only administrators of the provider can assign, e.g. app roles of Microsoft Entra ID (claim \"roles\") - never group names that users can choose themselves." : "Bei jeder Anmeldung folgen die aufgeführten Gruppen den Werten des Claims: Mit passendem Wert kommt das Konto in die Gruppe, ohne ihn fällt es heraus. Andere Gruppen bleiben, wie sie sind. Nimm nur Werte, die allein Administratoren des Anbieters vergeben können, etwa App-Rollen von Microsoft Entra ID (Claim „roles“) – nie Gruppennamen, die Nutzer selbst wählen können."
 },"pluralForm" :"nplurals=2; plural=(n != 1);"
 }

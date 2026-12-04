@@ -19,6 +19,7 @@ use OCP\AppFramework\Http;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\ICacheFactory;
 use OCP\IConfig;
+use OCP\IGroupManager;
 use OCP\IL10N;
 use OCP\IRequest;
 
@@ -60,6 +61,7 @@ class SettingsController extends Controller {
 		'provider-params',
 		'auth-params',
 		'auto-provision',
+		'group-sync',
 	];
 
 	/**
@@ -82,8 +84,16 @@ class SettingsController extends Controller {
 		private readonly IConfig $config,
 		private ?IL10N $l10n = null,
 		private ?ICacheFactory $cacheFactory = null,
+		private ?IGroupManager $groupManager = null,
 	) {
 		parent::__construct($appName, $request);
+	}
+
+	private function groupManager(): IGroupManager {
+		if ($this->groupManager === null) {
+			$this->groupManager = \OC::$server->getGroupManager();
+		}
+		return $this->groupManager;
 	}
 
 	private function l10n(): IL10N {
@@ -202,6 +212,7 @@ class SettingsController extends Controller {
 	private function normalizeConfig(array $config): array {
 		$autoProvision = $config['auto-provision'] ?? [];
 		$autoUpdate = $autoProvision['update'] ?? [];
+		$groupSync = \is_array($config['group-sync'] ?? null) ? $config['group-sync'] : [];
 
 		return [
 			'provider-url' => (string)($config['provider-url'] ?? ''),
@@ -235,7 +246,58 @@ class SettingsController extends Controller {
 			'auto-provision-provisioning-claim' => (string)($autoProvision['provisioning-claim'] ?? ''),
 			'auto-provision-provisioning-attribute' => (string)($autoProvision['provisioning-attribute'] ?? ''),
 			'auto-provision-update-enabled' => (bool)($autoUpdate['enabled'] ?? false),
+			'group-sync-claim' => (string)($groupSync['claim'] ?? ''),
+			'group-sync-map' => $this->mapToText($groupSync['map'] ?? []),
 		];
+	}
+
+	/**
+	 * Zuordnung „Wert im Claim = Gruppe“, eine je Zeile.
+	 */
+	private function mapToText($map): string {
+		if (!\is_array($map)) {
+			return '';
+		}
+		$zeilen = [];
+		foreach ($map as $wert => $gruppe) {
+			$zeilen[] = $wert . ' = ' . $gruppe;
+		}
+		return \implode("\n", $zeilen);
+	}
+
+	/**
+	 * Gruppenabgleich aus dem Formular (GroupSyncService): Claim und
+	 * Zuordnung gehören zusammen, jede Zielgruppe muss es geben - beim
+	 * Anmelden entstehen keine neuen Gruppen.
+	 *
+	 * @return array{claim: string, map: array<string, string>}|null
+	 */
+	private function buildGroupSync(array $params): ?array {
+		$claim = $this->string($params, 'group-sync-claim');
+		$map = [];
+		foreach (\preg_split('/\r\n|\r|\n/', (string)($params['group-sync-map'] ?? '')) ?: [] as $nr => $zeile) {
+			$zeile = \trim($zeile);
+			if ($zeile === '' || \str_starts_with($zeile, '#')) {
+				continue;
+			}
+			$teile = \explode('=', $zeile, 2);
+			$wert = \trim($teile[0]);
+			$gruppe = \trim($teile[1] ?? '');
+			if ($wert === '' || $gruppe === '') {
+				throw new \InvalidArgumentException($this->l10n()->t('Group mapping, line %1$s: use "value = group"', [(string)($nr + 1)]));
+			}
+			if (!$this->groupManager()->groupExists($gruppe)) {
+				throw new \InvalidArgumentException($this->l10n()->t('Group mapping: the group "%1$s" does not exist', [$gruppe]));
+			}
+			$map[$wert] = $gruppe;
+		}
+		if ($claim === '' && $map === []) {
+			return null;
+		}
+		if ($claim === '' || $map === []) {
+			throw new \InvalidArgumentException($this->l10n()->t('Group mapping needs both the claim and at least one line "value = group"'));
+		}
+		return ['claim' => $claim, 'map' => $map];
 	}
 
 	private function buildConfig(array $params): array {
@@ -281,6 +343,11 @@ class SettingsController extends Controller {
 			'enabled' => $this->bool($params, 'auto-provision-update-enabled'),
 		];
 		$config['auto-provision'] = $autoProvision;
+
+		$groupSync = $this->buildGroupSync($params);
+		if ($groupSync !== null) {
+			$config['group-sync'] = $groupSync;
+		}
 
 		return $config;
 	}

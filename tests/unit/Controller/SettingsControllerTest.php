@@ -11,6 +11,7 @@ use OCA\OpenIdConnect\Controller\SettingsController;
 use OCP\AppFramework\Http;
 use OCP\ICacheFactory;
 use OCP\IConfig;
+use OCP\IGroupManager;
 use OCP\IRequest;
 use PHPUnit\Framework\MockObject\MockObject;
 use Test\TestCase;
@@ -28,7 +29,52 @@ class SettingsControllerTest extends TestCase {
 
 		$this->request = $this->createMock(IRequest::class);
 		$this->config = $this->createMock(IConfig::class);
-		$this->controller = new SettingsController('openidconnect', $this->request, $this->config, null, $this->cacheFactory(true));
+		$groupManager = $this->createMock(IGroupManager::class);
+		$groupManager->method('groupExists')->willReturnCallback(static fn (string $id): bool => \in_array($id, ['Lehrkräfte', 'Verwaltung'], true));
+		$this->controller = new SettingsController('openidconnect', $this->request, $this->config, null, $this->cacheFactory(true), $groupManager);
+	}
+
+	public function testGroupSyncIsSavedAndShownAgain(): void {
+		$saved = $this->saveOverSystemConfig([], [
+			'group-sync-claim' => 'roles',
+			'group-sync-map' => "# Rollen der App-Registrierung\nLehrkraft = Lehrkräfte\r\n\nVerwaltung=Verwaltung",
+		]);
+
+		self::assertSame(['claim' => 'roles', 'map' => ['Lehrkraft' => 'Lehrkräfte', 'Verwaltung' => 'Verwaltung']], $saved['group-sync']);
+	}
+
+	public function testGroupSyncRejectsAGroupThatDoesNotExist(): void {
+		$this->request->method('getParams')->willReturn([
+			'provider-url' => 'https://idp.example.test',
+			'client-id' => 'owncloud',
+			'client-secret' => 'secret',
+			'group-sync-claim' => 'roles',
+			'group-sync-map' => 'Lehrkraft = Lehrkraefte',
+		]);
+		$this->config->expects(self::never())->method('setAppValue');
+
+		$response = $this->controller->saveConfig();
+
+		self::assertSame(Http::STATUS_BAD_REQUEST, $response->getStatus());
+		self::assertStringContainsString('Lehrkraefte', $response->getData()['message']);
+	}
+
+	public function testGroupSyncNeedsClaimAndMapping(): void {
+		$this->request->method('getParams')->willReturn([
+			'provider-url' => 'https://idp.example.test',
+			'client-id' => 'owncloud',
+			'client-secret' => 'secret',
+			'group-sync-map' => 'Lehrkraft = Lehrkräfte',
+		]);
+		$this->config->expects(self::never())->method('setAppValue');
+
+		self::assertSame(Http::STATUS_BAD_REQUEST, $this->controller->saveConfig()->getStatus());
+	}
+
+	public function testEmptyGroupSyncFieldsSaveNothing(): void {
+		$saved = $this->saveOverSystemConfig([], ['group-sync-claim' => '', 'group-sync-map' => "\n"]);
+
+		self::assertArrayNotHasKey('group-sync', $saved);
 	}
 
 	private function cacheFactory(bool $available): ICacheFactory {

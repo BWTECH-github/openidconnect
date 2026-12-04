@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
+## [3.1.0] - 2026-12-04
+
+### Neu
+
+- Gruppen vom Anbieter: Bei jeder Anmeldung folgen die zugeordneten Gruppen den Werten eines Claims, etwa den App-Rollen von Microsoft Entra ID („Lehrkraft = Lehrkräfte“). Verwaltet werden nur die zugeordneten Gruppen; es entstehen keine neuen. Einstellbar in der Administration (Abschnitt „Gruppen vom Anbieter“) oder unter `group-sync` in der Konfiguration. Schlägt der Abgleich fehl, gibt es keine Anmeldung.
+
 ## [3.0.6] - 2026-12-02
 
 ### Fixed

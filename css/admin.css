@@ -83,6 +83,12 @@
 	color: var(--oco-text-secondary, #5b6675);
 }
 
+#openidconnect-admin .openidconnect-hint {
+	max-width: 70ch;
+	margin-bottom: 12px;
+	color: var(--oco-text-secondary, #5b6675);
+}
+
 #openidconnect-admin .openidconnect-required-marker {
 	color: var(--oco-danger-ink, #b23b3b);
 	font-weight: 700;
