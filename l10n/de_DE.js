@@ -20,7 +20,6 @@ OC.L10N.register(
     "Could not reset OpenID Connect app configuration." : "Die App-Konfiguration von OpenID Connect konnte nicht entfernt werden.",
     "Could not save OpenID Connect configuration." : "Die OpenID-Connect-Konfiguration konnte nicht gespeichert werden.",
     "Create missing users on first login" : "Fehlende Konten bei der ersten Anmeldung anlegen",
-    "Disable TLS verification" : "TLS-Zertifikatsprüfung abschalten",
     "Display name claim" : "Claim für den Anzeigenamen",
     "Email" : "E-Mail-Adresse",
     "Email claim" : "Claim für die E-Mail-Adresse",
@@ -81,6 +80,7 @@ OC.L10N.register(
     "Group mapping, line %1$s: use \"value = group\"" : "Zuordnung der Gruppen, Zeile %1$s: bitte „Wert = Gruppe“",
     "Group mapping: the group \"%1$s\" does not exist" : "Zuordnung der Gruppen: Die Gruppe „%1$s“ gibt es nicht",
     "Group mapping needs both the claim and at least one line \"value = group\"" : "Für die Zuordnung der Gruppen braucht es den Claim und mindestens eine Zeile „Wert = Gruppe“",
-    "On every login the listed groups follow the values of the claim: with a matching value the account joins the group, without it the account leaves it. Other groups stay as they are. Use values only administrators of the provider can assign, e.g. app roles of Microsoft Entra ID (claim \"roles\") - never group names that users can choose themselves." : "Bei jeder Anmeldung folgen die aufgeführten Gruppen den Werten des Claims: Mit passendem Wert kommt das Konto in die Gruppe, ohne ihn fällt es heraus. Andere Gruppen bleiben, wie sie sind. Verwenden Sie nur Werte, die allein Administratoren des Anbieters vergeben können, etwa App-Rollen von Microsoft Entra ID (Claim „roles“) – nie Gruppennamen, die Nutzer selbst wählen können."
+    "On every web login the listed groups follow the values of the claim: with a matching value the account joins the group, without it the account leaves it. Desktop and mobile clients and token renewals adjust the groups as well when their token carries the claim. Other groups stay as they are. Use values only administrators of the provider can assign, e.g. app roles of Microsoft Entra ID (claim \"roles\") - never group names that users can choose themselves." : "Bei jeder Anmeldung im Browser folgen die aufgeführten Gruppen den Werten des Claims: Mit passendem Wert kommt das Konto in die Gruppe, ohne ihn fällt es heraus. Desktop- und Mobil-Clients sowie Token-Erneuerungen gleichen die Gruppen ebenfalls an, wenn ihr Token den Claim enthält. Andere Gruppen bleiben, wie sie sind. Verwenden Sie nur Werte, die allein Administratoren des Anbieters vergeben können, etwa App-Rollen von Microsoft Entra ID (Claim „roles“) – nie Gruppennamen, die Nutzer selbst wählen können.",
+    "Leave empty to keep the saved secret." : "Leer lassen, um das gespeicherte Geheimnis zu behalten."
 },
 "nplurals=2; plural=(n != 1);");

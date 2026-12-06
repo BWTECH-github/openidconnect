@@ -42,6 +42,7 @@ class AccountLoginException extends LoginException {
 	public const PROVISIONING_DISABLED = 1005;
 	public const PROVISIONING_CLAIM_MISSING = 1006;
 	public const ACCOUNT_CREATION_FAILED = 1007;
+	public const EMAIL_NOT_VERIFIED = 1008;
 
 	public function __construct(string $message, int $code, private readonly string $detail = '') {
 		parent::__construct($message, $code);
@@ -60,6 +61,7 @@ class AccountLoginException extends LoginException {
 			self::PROVISIONING_DISABLED => 'auto provisioning is disabled',
 			self::PROVISIONING_CLAIM_MISSING => 'the claim or value required for auto provisioning is missing' . $zusatz,
 			self::ACCOUNT_CREATION_FAILED => 'creating the account failed',
+			self::EMAIL_NOT_VERIFIED => 'the provider marks the e-mail address of an administrator as not verified (email_verified=false)',
 			default => 'no usable account for the identity',
 		};
 	}

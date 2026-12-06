@@ -26,6 +26,7 @@ require_once __DIR__ . '/bootstrap.php';
 
 use Jumbojett\OpenIDConnectClientException;
 use OC;
+use OCA\OpenIdConnect\Service\GroupSyncService;
 use OCP\AppFramework\App;
 
 class Application extends App {
@@ -88,7 +89,7 @@ class Application extends App {
 		$eventHandler->registerEventHandler();
 
 		// verify the session
-		$sessionVerifier = new SessionVerifier($this->logger, $session, $userSession, $memCacheFactory, $dispatcher, $client);
+		$sessionVerifier = new SessionVerifier($this->logger, $session, $userSession, $memCacheFactory, $dispatcher, $client, $server->query(GroupSyncService::class));
 		$sessionVerifier->verifySession();
 	}
 }

@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
+## [3.1.1] - 2026-12-06
+
+### Behoben
+
+- Sicherheit verbessert.
+
+### Geändert
+
+- Verwaltung: Geheimnisse (Client-Secret, Introspection-Secret) stehen nicht im Formular. Ein leeres Feld behält das gespeicherte Geheimnis.
+- Gruppen vom Anbieter: Auch Desktop- und Mobil-Clients sowie Token-Erneuerungen gleichen die Gruppen an, wenn ihr Token den Claim enthält.
+- Die Option „TLS-Zertifikatsprüfung abschalten“ ist entfernt; sie hatte keine Wirkung.
+
 ## [3.1.0] - 2026-12-04
 
 ### Neu

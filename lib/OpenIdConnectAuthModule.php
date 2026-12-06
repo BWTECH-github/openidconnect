@@ -26,6 +26,7 @@ namespace OCA\OpenIdConnect;
 use Jumbojett\OpenIDConnectClientException;
 use OC\User\LoginException;
 use OCA\OpenIdConnect\Service\AutoProvisioningService;
+use OCA\OpenIdConnect\Service\GroupSyncService;
 use OCA\OpenIdConnect\Service\UserLookupService;
 use OCP\Authentication\IAuthModule;
 use OCP\ICache;
@@ -50,6 +51,7 @@ class OpenIdConnectAuthModule implements IAuthModule {
 		private readonly UserLookupService $lookupService,
 		private readonly Client $client,
 		private readonly AutoProvisioningService $autoProvisioningService,
+		private readonly ?GroupSyncService $groupSync = null,
 	) {
 		$this->logger = new Logger($logger);
 	}
@@ -89,13 +91,15 @@ class OpenIdConnectAuthModule implements IAuthModule {
 			// 1. verify token
 			$expiry = $this->verifyToken($token);
 
-			// 2. verify expiry
-			if ($expiry) {
-				$expiring = $expiry - \time();
-				if ($expiring < 0) {
-					$this->logger->debug("OpenID Connect token expired at $expiry");
-					throw new LoginException('OpenID Connect token expired');
-				}
+			// 2. verify expiry - ein Token ohne Ablaufdatum (oder ohne Prüfmöglichkeit)
+			// gilt nicht; früher endete es mit einem TypeError als HTTP 500
+			if (!\is_int($expiry)) {
+				$this->logger->debug('OpenID Connect token without verifiable expiry, not accepted');
+				return null;
+			}
+			if ($expiry - \time() < 0) {
+				$this->logger->debug("OpenID Connect token expired at $expiry");
+				throw new LoginException('OpenID Connect token expired');
 			}
 
 			// 3. get user
@@ -131,7 +135,7 @@ class OpenIdConnectAuthModule implements IAuthModule {
 	 */
 	private function verifyToken(string $token) {
 		$cache = $this->getCache();
-		$userInfo = $cache->get($token);
+		$userInfo = $cache->get(SessionVerifier::cacheKey($token));
 		if ($userInfo) {
 			return $userInfo['exp'];
 		}
@@ -146,15 +150,16 @@ class OpenIdConnectAuthModule implements IAuthModule {
 
 	private function getUserResource($bearerToken): ?IUser {
 		$cache = $this->getCache();
-		$userInfo = $cache->get($bearerToken);
+		$userInfo = $cache->get(SessionVerifier::cacheKey($bearerToken));
 		if ($userInfo) {
-			$this->logger->debug('OpenIdConnectAuthModule::getUserResource from cache: ' . \json_encode($userInfo));
+			$this->logger->debug('OpenIdConnectAuthModule::getUserResource from cache');
 			return $this->manager->get($userInfo['uid']);
 		}
 
 		$this->client->setAccessToken($bearerToken);
 		$userInfo = $this->client->getUserInfo();
-		$this->logger->debug('OpenIdConnectAuthModule::getUserResource from cache: ' . \json_encode($userInfo));
+		// Nur die Namen der Claims, nie ihre Werte (personenbezogen)
+		$this->logger->debug('OpenIdConnectAuthModule::getUserResource claims: ' . \json_encode($userInfo ? \array_keys((array)$userInfo) : []));
 		if ($userInfo === null) {
 			return null;
 		}
@@ -164,14 +169,26 @@ class OpenIdConnectAuthModule implements IAuthModule {
 			$this->autoProvisioningService->updateAccountInfo($user, $userInfo);
 		}
 
+		// Gruppen vom Anbieter auch für Clients mit Bearer-Token angleichen (einmal
+		// je Token, danach greift der Cache). Fehlt der Claim im Token und in der
+		// Userinfo, bleibt alles, wie es ist. Scheitert der Abgleich, arbeitet der
+		// Client weiter wie bis 3.1.0 (ohne Abgleich) statt mit HTTP 500.
+		if ($this->groupSync !== null && $this->groupSync->enabled()) {
+			try {
+				$this->groupSync->sync($user, $this->client->getAccessTokenPayload(), $userInfo, false);
+			} catch (\Throwable $ex) {
+				$this->logger->warning('OIDC group sync for a bearer token failed: ' . \get_class($ex));
+			}
+		}
+
 		return $user;
 	}
 
 	private function updateCache(string $bearerToken, IUser $user, int $expiry): void {
 		$cache = $this->getCache();
-		$cache->set($bearerToken, [
+		$cache->set(SessionVerifier::cacheKey($bearerToken), [
 			'uid' => $user->getUID(),
 			'exp' => $expiry,
-		]);
+		], SessionVerifier::cacheTtl($expiry));
 	}
 }

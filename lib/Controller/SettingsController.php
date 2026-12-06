@@ -42,7 +42,6 @@ class SettingsController extends Controller {
 		'search-attribute',
 		'loginButtonName',
 		'autoRedirectOnLoginPage',
-		'insecure',
 		'redirect-url',
 		'post_logout_redirect_uri',
 		'allowed-user-backends',
@@ -116,8 +115,25 @@ class SettingsController extends Controller {
 			'status' => 'success',
 			'source' => $config['source'],
 			'config' => $this->normalizeConfig($config['config']),
-			'raw' => $this->encodeConfig($config['config']),
+			'raw' => $this->encodeConfig(self::maskSecrets($config['config'])),
 		]);
+	}
+
+	/** Felder mit Geheimnissen (oberste Ebene der Konfiguration) */
+	private const SECRET_KEYS = ['client-secret', 'token-introspection-endpoint-client-secret'];
+
+	/**
+	 * Geheimnisse für die Anzeige ersetzen. Bis 3.1.0 gingen client-secret und
+	 * Introspection-Secret im Klartext an die Seite - auch aus einer config.php,
+	 * die im SaaS der Betrieb vorgibt (Audit 05.12.2026).
+	 */
+	public static function maskSecrets(array $config): array {
+		foreach (self::SECRET_KEYS as $key) {
+			if (isset($config[$key]) && $config[$key] !== '') {
+				$config[$key] = '********';
+			}
+		}
+		return $config;
 	}
 
 	public function saveConfig() {
@@ -129,8 +145,17 @@ class SettingsController extends Controller {
 				'message' => $this->l10n()->t('OpenID Connect needs a distributed memory cache (memcache.distributed in config.php). The configuration was not saved.'),
 			], Http::STATUS_BAD_REQUEST);
 		}
+		// Ein leeres Geheimnisfeld heißt „unverändert“: Die Seite bekommt die
+		// gespeicherten Geheimnisse nicht mehr zu sehen.
+		$params = $this->request->getParams();
+		$bisher = $this->getEffectiveConfig()['config'];
+		foreach (self::SECRET_KEYS as $key) {
+			if (\trim((string)($params[$key] ?? '')) === '' && isset($bisher[$key]) && \is_string($bisher[$key]) && $bisher[$key] !== '') {
+				$params[$key] = $bisher[$key];
+			}
+		}
 		try {
-			$config = $this->buildConfig($this->request->getParams());
+			$config = $this->buildConfig($params);
 		} catch (\InvalidArgumentException $e) {
 			return new JSONResponse([
 				'status' => 'error',
@@ -144,7 +169,7 @@ class SettingsController extends Controller {
 			'status' => 'success',
 			'source' => 'appconfig',
 			'config' => $this->normalizeConfig($config),
-			'raw' => $this->encodeConfig($config),
+			'raw' => $this->encodeConfig(self::maskSecrets($config)),
 		]);
 	}
 
@@ -156,7 +181,7 @@ class SettingsController extends Controller {
 			'status' => 'success',
 			'source' => $config['source'],
 			'config' => $this->normalizeConfig($config['config']),
-			'raw' => $this->encodeConfig($config['config']),
+			'raw' => $this->encodeConfig(self::maskSecrets($config['config'])),
 		]);
 	}
 
@@ -217,18 +242,20 @@ class SettingsController extends Controller {
 		return [
 			'provider-url' => (string)($config['provider-url'] ?? ''),
 			'client-id' => (string)($config['client-id'] ?? ''),
-			'client-secret' => (string)($config['client-secret'] ?? ''),
+			// leer: das gespeicherte Geheimnis bleibt, solange das Feld leer bleibt
+			'client-secret' => '',
+			'client-secret-set' => (string)($config['client-secret'] ?? '') !== '',
 			'scopes' => $this->listToText($config['scopes'] ?? ['openid', 'profile', 'email']),
 			'mode' => (string)($config['mode'] ?? 'userid'),
 			'search-attribute' => (string)($config['search-attribute'] ?? 'email'),
 			'loginButtonName' => (string)($config['loginButtonName'] ?? ''),
 			'autoRedirectOnLoginPage' => (bool)($config['autoRedirectOnLoginPage'] ?? false),
-			'insecure' => (bool)($config['insecure'] ?? false),
 			'redirect-url' => (string)($config['redirect-url'] ?? ''),
 			'post_logout_redirect_uri' => (string)($config['post_logout_redirect_uri'] ?? ''),
 			'allowed-user-backends' => $this->listToText($config['allowed-user-backends'] ?? []),
 			'token-introspection-endpoint-client-id' => (string)($config['token-introspection-endpoint-client-id'] ?? ''),
-			'token-introspection-endpoint-client-secret' => (string)($config['token-introspection-endpoint-client-secret'] ?? ''),
+			'token-introspection-endpoint-client-secret' => '',
+			'token-introspection-endpoint-client-secret-set' => (string)($config['token-introspection-endpoint-client-secret'] ?? '') !== '',
 			'exchange-token-mode-before-introspection' => (string)($config['exchange-token-mode-before-introspection'] ?? ''),
 			'use-access-token-payload-for-user-info' => (bool)($config['use-access-token-payload-for-user-info'] ?? false),
 			'use-access-token-introspection-for-user-info' => (bool)($config['use-access-token-introspection-for-user-info'] ?? false),
@@ -280,9 +307,9 @@ class SettingsController extends Controller {
 			if ($zeile === '' || \str_starts_with($zeile, '#')) {
 				continue;
 			}
-			$teile = \explode('=', $zeile, 2);
-			$wert = \trim($teile[0]);
-			$gruppe = \trim($teile[1] ?? '');
+			$stelle = \strrpos($zeile, '=');
+			$wert = $stelle === false ? '' : \trim(\substr($zeile, 0, $stelle));
+			$gruppe = $stelle === false ? '' : \trim(\substr($zeile, $stelle + 1));
 			if ($wert === '' || $gruppe === '') {
 				throw new \InvalidArgumentException($this->l10n()->t('Group mapping, line %1$s: use "value = group"', [(string)($nr + 1)]));
 			}
@@ -312,7 +339,6 @@ class SettingsController extends Controller {
 		$this->setStringIfPresent($config, $params, 'loginButtonName');
 
 		$this->setBool($config, $params, 'autoRedirectOnLoginPage');
-		$this->setBool($config, $params, 'insecure');
 		$this->setStringIfPresent($config, $params, 'redirect-url');
 		$this->setStringIfPresent($config, $params, 'post_logout_redirect_uri');
 		$this->setListIfPresent($config, $params, 'allowed-user-backends');

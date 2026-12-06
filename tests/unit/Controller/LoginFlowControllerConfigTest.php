@@ -109,10 +109,18 @@ class LoginFlowControllerConfigTest extends TestCase {
 
 	public function testConfig(): void {
 		$this->client->method('getOpenIdConfig')->willReturn([]);
-		$this->client->method('getWellKnownConfig')->willReturn((object)['foo' => 'bar']);
+		$this->client->method('getWellKnownConfig')->willReturn((object)[
+			'issuer' => 'https://idp.example.org',
+			'jwks_uri' => 'https://idp.example.org/jwks',
+			'foo' => 'bar',
+		]);
 
 		$response = $this->controller->config();
-		self::assertEquals(new JSONResponse((object)['foo' => 'bar']), $response);
+		// nur Felder eines Discovery-Dokuments, nichts Fremdes
+		self::assertEquals(new JSONResponse([
+			'issuer' => 'https://idp.example.org',
+			'jwks_uri' => 'https://idp.example.org/jwks',
+		]), $response);
 	}
 
 	/**

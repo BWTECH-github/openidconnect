@@ -48,7 +48,8 @@
 			</p>
 			<p>
 				<label for="openidconnect-client-secret"><?php p($l->t('Client secret')); ?> <span class="openidconnect-required-marker" aria-hidden="true">*</span></label>
-				<input type="password" id="openidconnect-client-secret" name="client-secret" required="required" autocomplete="new-password" />
+				<input type="password" id="openidconnect-client-secret" name="client-secret" autocomplete="new-password" aria-describedby="openidconnect-secret-hint" />
+				<span class="openidconnect-hint" id="openidconnect-secret-hint"><?php p($l->t('Leave empty to keep the saved secret.')); ?></span>
 			</p>
 			<p>
 				<label for="openidconnect-scopes"><?php p($l->t('Scopes')); ?></label>
@@ -134,7 +135,7 @@
 
 		<fieldset>
 			<legend><?php p($l->t('Groups from the provider')); ?></legend>
-			<p class="openidconnect-hint" id="openidconnect-group-sync-hint"><?php p($l->t('On every login the listed groups follow the values of the claim: with a matching value the account joins the group, without it the account leaves it. Other groups stay as they are. Use values only administrators of the provider can assign, e.g. app roles of Microsoft Entra ID (claim "roles") - never group names that users can choose themselves.')); ?></p>
+			<p class="openidconnect-hint" id="openidconnect-group-sync-hint"><?php p($l->t('On every web login the listed groups follow the values of the claim: with a matching value the account joins the group, without it the account leaves it. Desktop and mobile clients and token renewals adjust the groups as well when their token carries the claim. Other groups stay as they are. Use values only administrators of the provider can assign, e.g. app roles of Microsoft Entra ID (claim "roles") - never group names that users can choose themselves.')); ?></p>
 			<p>
 				<label for="openidconnect-group-sync-claim"><?php p($l->t('Claim with roles or groups')); ?></label>
 				<input type="text" id="openidconnect-group-sync-claim" name="group-sync-claim" placeholder="roles" aria-describedby="openidconnect-group-sync-hint" />
@@ -153,7 +154,7 @@
 			</p>
 			<p>
 				<label for="openidconnect-token-introspection-client-secret"><?php p($l->t('Introspection client secret')); ?></label>
-				<input type="password" id="openidconnect-token-introspection-client-secret" name="token-introspection-endpoint-client-secret" autocomplete="new-password" />
+				<input type="password" id="openidconnect-token-introspection-client-secret" name="token-introspection-endpoint-client-secret" autocomplete="new-password" aria-describedby="openidconnect-secret-hint" />
 			</p>
 			<p>
 				<label for="openidconnect-exchange-token-mode-before-introspection"><?php p($l->t('Token exchange mode')); ?></label>
@@ -175,10 +176,6 @@
 
 		<fieldset>
 			<legend><?php p($l->t('Advanced')); ?></legend>
-			<p class="checkbox-row">
-				<input type="checkbox" id="openidconnect-insecure" name="insecure" value="1" />
-				<label for="openidconnect-insecure"><?php p($l->t('Disable TLS verification')); ?></label>
-			</p>
 			<p class="checkbox-row">
 				<input type="checkbox" id="openidconnect-jwt-self-signed-jwk-header-supported" name="jwt-self-signed-jwk-header-supported" value="1" />
 				<label for="openidconnect-jwt-self-signed-jwk-header-supported"><?php p($l->t('Allow self-signed JWK headers')); ?></label>

@@ -105,6 +105,38 @@ class SessionVerifierTest extends TestCase {
 	}
 
 	/**
+	 * Marke aus 3.1.0 (true, ohne Laufzeit): Die Sitzung bleibt gültig, die
+	 * Marke bekommt Zeitstempel und Laufzeit.
+	 */
+	public function testOldSessionMarkerStaysValidAndGetsALifetime(): void {
+		$this->session->method('get')->willReturnMap([
+			['oca.openid-connect.session-id', 'SID-1234'],
+			['oca.openid-connect.access-token', null],
+		]);
+		$cache = $this->createMock(ICache::class);
+		$cache->method('get')->with('SID-1234')->willReturn(true);
+		$cache->expects(self::once())->method('set')->with('SID-1234', self::greaterThan(\time() - 5), self::greaterThan(3600));
+		$this->cacheFactory->method('create')->willReturn($cache);
+		$this->userSession->expects(self::never())->method('logout');
+
+		$this->sessionVerifier->verifySession();
+	}
+
+	public function testRecentSessionMarkerIsNotRewritten(): void {
+		$this->session->method('get')->willReturnMap([
+			['oca.openid-connect.session-id', 'SID-1234'],
+			['oca.openid-connect.access-token', null],
+		]);
+		$cache = $this->createMock(ICache::class);
+		$cache->method('get')->with('SID-1234')->willReturn(\time() - 60);
+		$cache->expects(self::never())->method('set');
+		$this->cacheFactory->method('create')->willReturn($cache);
+		$this->userSession->expects(self::never())->method('logout');
+
+		$this->sessionVerifier->verifySession();
+	}
+
+	/**
 	 * @throws OpenIDConnectClientException
 	 * @throws HintException
 	 * @throws JsonException
@@ -131,7 +163,7 @@ class SessionVerifierTest extends TestCase {
 			['oca.openid-connect.access-token']
 		)->willReturnOnConsecutiveCalls(null, 'access-123456');
 		$cache = $this->createMock(ICache::class);
-		$cache->expects(self::once())->method('get')->with('access-123456')->willReturn(\time() + 3600);
+		$cache->expects(self::once())->method('get')->with(SessionVerifier::cacheKey('access-123456'))->willReturn(\time() + 3600);
 		$this->cacheFactory->expects(self::once())->method('create')->with('oca.openid-connect')->willReturn($cache);
 
 		$this->userSession->expects(self::never())->method('logout');
@@ -150,7 +182,7 @@ class SessionVerifierTest extends TestCase {
 			['oca.openid-connect.access-token']
 		)->willReturnOnConsecutiveCalls(null, 'access-123456');
 		$cache = $this->createMock(ICache::class);
-		$cache->expects(self::once())->method('get')->with('access-123456')->willReturn(\time() - 3600);
+		$cache->expects(self::once())->method('get')->with(SessionVerifier::cacheKey('access-123456'))->willReturn(\time() - 3600);
 		$this->cacheFactory->expects(self::once())->method('create')->with('oca.openid-connect')->willReturn($cache);
 
 		$this->userSession->expects(self::never())->method('logout');
@@ -172,7 +204,7 @@ class SessionVerifierTest extends TestCase {
 			['oca.openid-connect.refresh-token']
 		)->willReturnOnConsecutiveCalls(null, 'access-123456', 'id-123456', 'refresh-123456');
 		$cache = $this->createMock(ICache::class);
-		$cache->expects(self::once())->method('get')->with('access-123456')->willReturn(\time() - 3600);
+		$cache->expects(self::once())->method('get')->with(SessionVerifier::cacheKey('access-123456'))->willReturn(\time() - 3600);
 		$this->cacheFactory->expects(self::once())->method('create')->with('oca.openid-connect')->willReturn($cache);
 
 		$this->userSession->expects(self::never())->method('logout');
@@ -194,7 +226,7 @@ class SessionVerifierTest extends TestCase {
 			['oca.openid-connect.refresh-token']
 		)->willReturnOnConsecutiveCalls(null, 'access-123456', 'id-123456', 'refresh-123456');
 		$cache = $this->createMock(ICache::class);
-		$cache->expects(self::once())->method('get')->with('access-123456')->willReturn(\time() - 3600);
+		$cache->expects(self::once())->method('get')->with(SessionVerifier::cacheKey('access-123456'))->willReturn(\time() - 3600);
 		$this->cacheFactory->expects(self::once())->method('create')->with('oca.openid-connect')->willReturn($cache);
 
 		$this->expectException(HintException::class);
@@ -223,7 +255,7 @@ class SessionVerifierTest extends TestCase {
 		$this->client->method('getOpenIdConfig')->willReturn(['client-id' => 'owncloud-client']);
 		$this->client->method('getAccessTokenPayload')->willReturn((object)['exp' => $exp, 'aud' => 'owncloud-client']);
 
-		$cache->expects(self::once())->method('set')->with('access-123456', $exp);
+		$cache->expects(self::once())->method('set')->with(SessionVerifier::cacheKey('access-123456'), $exp, self::greaterThan(3500));
 		$this->userSession->expects(self::never())->method('logout');
 		$this->client->expects(self::once())->method('setAccessToken')->with('access-123456');
 
@@ -246,7 +278,7 @@ class SessionVerifierTest extends TestCase {
 		$this->client->method('getOpenIdConfig')->willReturn(['client-id' => 'owncloud-client']);
 		$this->client->method('introspectToken')->willReturn((object)['active' => true, 'exp' => $exp, 'client_id' => 'owncloud-client']);
 
-		$cache->expects(self::once())->method('set')->with('access-123456', $exp);
+		$cache->expects(self::once())->method('set')->with(SessionVerifier::cacheKey('access-123456'), $exp, self::greaterThan(3500));
 		$this->userSession->expects(self::never())->method('logout');
 		$this->client->expects(self::once())->method('setAccessToken')->with('access-123456');
 

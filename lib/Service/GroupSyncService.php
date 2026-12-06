@@ -84,18 +84,32 @@ class GroupSyncService {
 	 * Mitgliedschaften in den verwalteten Gruppen an die Werte des Claims
 	 * angleichen.
 	 *
-	 * @param object|array|null $idToken Nutzdaten des geprüften ID-Tokens
+	 * @param object|array|null $idToken Nutzdaten des geprüften ID-Tokens (bzw. Zugriffstokens)
 	 * @param object|array|null $userInfo Antwort des UserInfo-Endpunkts
+	 * @param bool $absentMeansNone true bei der Web-Anmeldung: fehlt der Claim ganz, gilt
+	 *                              „keine Rolle“; false bei Bearer-Token und Erneuerung:
+	 *                              fehlt er dort, bleibt alles, wie es ist
 	 * @return array{added: list<string>, removed: list<string>, missing: list<string>}
 	 */
-	public function sync(IUser $user, $idToken, $userInfo): array {
+	public function sync(IUser $user, $idToken, $userInfo, bool $absentMeansNone = true): array {
 		$ergebnis = ['added' => [], 'removed' => [], 'missing' => []];
 		$config = $this->config();
 		if ($config['claim'] === '' || $config['map'] === []) {
 			return $ergebnis;
 		}
 
-		$werte = $this->claimValues($idToken, $config['claim']) ?? $this->claimValues($userInfo, $config['claim']) ?? [];
+		$werte = $this->claimValues($idToken, $config['claim']) ?? $this->claimValues($userInfo, $config['claim']);
+		if ($werte === null) {
+			if (!$absentMeansNone) {
+				return $ergebnis;
+			}
+			// Eingerichtet, aber nicht geliefert: oft ein Fehler in der App-Registrierung
+			$this->logger->warning(
+				'OpenID group sync: claim "' . $config['claim'] . '" is missing for ' . $user->getUID() . ', mapped groups are removed',
+				['app' => 'openidconnect']
+			);
+			$werte = [];
+		}
 		$soll = [];
 		foreach ($werte as $wert) {
 			if (isset($config['map'][$wert])) {
@@ -137,21 +151,28 @@ class GroupSyncService {
 
 	/**
 	 * Werte eines Claims als Liste von Zeichenketten; null, wenn es den
-	 * Claim in dieser Quelle nicht gibt. Punkte trennen verschachtelte
+	 * Claim in dieser Quelle nicht gibt. Zuerst zählt der vollständige Name
+	 * (Auth0: https://firma.example/roles), danach trennen Punkte verschachtelte
 	 * Schlüssel (Keycloak: realm_access.roles).
 	 *
 	 * @param object|array|null $quelle
 	 * @return list<string>|null
 	 */
 	private function claimValues($quelle, string $claim): ?array {
-		$knoten = $quelle;
-		foreach (\explode('.', $claim) as $teil) {
-			if (\is_object($knoten) && \property_exists($knoten, $teil)) {
-				$knoten = $knoten->$teil;
-			} elseif (\is_array($knoten) && \array_key_exists($teil, $knoten)) {
-				$knoten = $knoten[$teil];
-			} else {
-				return null;
+		if (\is_object($quelle) && \property_exists($quelle, $claim)) {
+			$knoten = $quelle->$claim;
+		} elseif (\is_array($quelle) && \array_key_exists($claim, $quelle)) {
+			$knoten = $quelle[$claim];
+		} else {
+			$knoten = $quelle;
+			foreach (\explode('.', $claim) as $teil) {
+				if (\is_object($knoten) && \property_exists($knoten, $teil)) {
+					$knoten = $knoten->$teil;
+				} elseif (\is_array($knoten) && \array_key_exists($teil, $knoten)) {
+					$knoten = $knoten[$teil];
+				} else {
+					return null;
+				}
 			}
 		}
 		if (\is_string($knoten) || \is_int($knoten)) {

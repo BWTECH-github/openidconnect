@@ -48,6 +48,7 @@ class AutoProvisioningService {
 		private readonly Client $client,
 		private readonly EventDispatcher $eventDispatcher,
 		private readonly ISecureRandom $secureRandom,
+		private ?OutboundUrlGuard $urlGuard = null,
 	) {
 	}
 
@@ -156,7 +157,15 @@ class AutoProvisioningService {
 	 * @throws \Exception
 	 */
 	protected function downloadPicture(string $pictureUrl): string {
-		return $this->clientService->newClient()->get($pictureUrl)->getBody();
+		// Kurz und begrenzt: Die Adresse kommt aus einem Claim. Im SaaS-Betrieb
+		// nur öffentliche https-Ziele (wie alle Anfragen an den Anbieter).
+		$this->urlGuard ??= new OutboundUrlGuard(\OC::$server->getConfig());
+		$optionen = ['timeout' => 10, 'connect_timeout' => 5] + $this->urlGuard->requestOptions($pictureUrl);
+		$bild = (string)$this->clientService->newClient()->get($pictureUrl, $optionen)->getBody();
+		if (\strlen($bild) > 5 * 1024 * 1024) {
+			throw new \RuntimeException('Profile picture is larger than 5 MB');
+		}
+		return $bild;
 	}
 
 	private function generateUserId(): string {
