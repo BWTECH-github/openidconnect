@@ -206,7 +206,7 @@ class OpenIdConnectAuthModuleTest extends TestCase {
 		$this->expectExceptionMessage('OpenID Connect token expired');
 
 		$cache = new ArrayCache();
-		$cache->set(1234567890, ['exp' => \time() - 5]);
+		$cache->set(\OCA\OpenIdConnect\SessionVerifier::cacheKey('1234567890'), ['exp' => \time() - 5]);
 
 		$this->client->method('getOpenIdConfig')->willReturn([]);
 		$this->cacheFactory->method('create')->willReturn($cache);

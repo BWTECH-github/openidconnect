@@ -76,7 +76,6 @@ $CONFIG = [
 | `search-attribute` | string | Claim used to identify the user. Defaults to `email`. |
 | `loginButtonName` | string | Label of the alternative login button. |
 | `autoRedirectOnLoginPage` | bool | If `true`, the login page redirects to the IdP automatically. |
-| `insecure` | bool | Disable TLS host/peer verification (development only). |
 | `redirect-url` | string | Override the OAuth2 redirect URL. |
 | `post_logout_redirect_uri` | string | URL to redirect to after IdP logout. |
 | `auto-provision` | array | See *Auto provisioning* below. |
@@ -88,7 +87,9 @@ $CONFIG = [
 | `exchange-token-mode-before-introspection` | string | `access-token` or `refresh-token`; performs an RFC 8693 exchange before introspection. |
 | `use-access-token-payload-for-user-info` | bool | Use the JWT payload instead of `userinfo`. |
 | `use-access-token-introspection-for-user-info` | bool | Use introspection results as the user-info source. |
-| `jwt-self-signed-jwk-header-supported` | bool | Allow self-signed JWK headers. |
+| `jwt-self-signed-jwk-header-supported` | bool | Accept a JWK embedded in the token header. The key must be one of the provider's JWKS (`jwks_uri`). |
+| `accepted-issuers` | string[] | Optional. Tokens are only accepted from these `iss` values (trailing slash ignored). Unset: every issuer the provider's keys sign for, as before. |
+| `allow-unverified-email` | bool | Off by default: an e-mail address the provider marks as unverified (`email_verified: false`) does not sign in to an administrator account. Other accounts are not affected. `true` lifts this. |
 | `token-aud-check` | bool | **On by default.** The access token must name this relying party, so a token the same issuer minted for another client is rejected (OC10-115, OC10-147). The token is accepted when `aud` contains the expected audience (the `client-id`, or `audience` below); failing that, when the most authoritative client-naming claim it carries — `azp`, then `appid`, then `client_id` (RFC 7662 §2.2) — equals the `client-id`. That is why an IdP that puts a resource name into `aud` or leaves it out (Keycloak writes `account` or nothing, Entra ID v1.0 the App ID URI, AD FS `microsoft:identityserver:…`) keeps working, including configurations taken over from ownCloud 10. Set to `false` only for an IdP that can neither be fixed nor name this instance: that reopens both findings. |
 | `audience` | string or list | Optional, same key as upstream openidconnect 2.3.5/2.4.2. The value(s) the provider sends in `aud`; they **replace** the `client-id` as the expected audience and switch the `azp`/`appid`/`client_id` fallback off. Only set it to a value that only this instance can be issued a token for. An empty string or list rejects every token. |
 | `ocis-routing-policy-claim` | string | User-info claim that drives the routing-policy cookie. |
@@ -99,7 +100,22 @@ $CONFIG = [
 evaluated any more, as upstream since 2.2.0: a JWT is verified locally against
 the provider's JWKS and stays valid until its `exp`, even if the provider has
 revoked it; only opaque tokens are sent to introspection. Configurations taken
-over from those versions keep the key, but it has no effect.
+over from those versions keep the key, but it has no effect. The same holds
+for `insecure` (removed from the settings page in 2.4.10): requests to the
+provider go through the core HTTP client, which always verifies TLS. Import
+the provider's CA with `occ security:certificates:import <file>` instead.
+
+Outside the configuration block, `config.php` takes
+`'openid-connect.restrict-outbound' => true|false`. When on, requests to the
+provider (discovery, JWKS, token, user info, introspection, profile picture)
+only reach public addresses: the host must resolve to public IPs only, the
+connection is pinned to the checked address and every redirect is checked
+the same way. Default: on in owncloud.online SaaS, off everywhere else, so a
+self-hosted provider in the local network keeps working.
+
+The settings page never shows stored secrets (`client-secret`,
+`token-introspection-endpoint-client-secret`); leaving the field empty keeps
+the stored value.
 
 ### Auto provisioning
 

@@ -33,6 +33,7 @@ use OCA\OpenIdConnect\OpenIdConnectAuthModule;
 use OCA\OpenIdConnect\ProviderRequestException;
 use OCA\OpenIdConnect\Service\AutoProvisioningService;
 use OCA\OpenIdConnect\Service\UserLookupService;
+use OCA\OpenIdConnect\SessionVerifier;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http;
 use OCP\AppFramework\Http\JSONResponse;
@@ -95,7 +96,74 @@ class LoginFlowController extends Controller {
 				'error_description' => 'The OpenID Connect provider is not available.',
 			], Http::STATUS_SERVICE_UNAVAILABLE);
 		}
-		return new JSONResponse($wellKnownData);
+		return new JSONResponse(self::discoveryFields($wellKnownData));
+	}
+
+	/**
+	 * Nur die Felder eines OpenID-Discovery-Dokuments (RFC 8414, OpenID
+	 * Connect Discovery 1.0, Session-/Logout-Erweiterungen) gehen an die
+	 * Clients. Früher kam jede JSON-Antwort der eingetragenen Adresse
+	 * unverändert zurück (Audit 05.12.2026).
+	 */
+	public static function discoveryFields(object $dokument): array {
+		$erlaubt = [
+			'issuer', 'authorization_endpoint', 'token_endpoint', 'userinfo_endpoint', 'jwks_uri',
+			'registration_endpoint', 'scopes_supported', 'response_types_supported', 'response_modes_supported',
+			'grant_types_supported', 'acr_values_supported', 'subject_types_supported',
+			'id_token_signing_alg_values_supported', 'id_token_encryption_alg_values_supported',
+			'id_token_encryption_enc_values_supported', 'userinfo_signing_alg_values_supported',
+			'request_object_signing_alg_values_supported', 'token_endpoint_auth_methods_supported',
+			'token_endpoint_auth_signing_alg_values_supported', 'display_values_supported', 'claim_types_supported',
+			'claims_supported', 'service_documentation', 'claims_locales_supported', 'ui_locales_supported',
+			'claims_parameter_supported', 'request_parameter_supported', 'request_uri_parameter_supported',
+			'require_request_uri_registration', 'op_policy_uri', 'op_tos_uri', 'end_session_endpoint',
+			'check_session_iframe', 'frontchannel_logout_supported', 'frontchannel_logout_session_supported',
+			'backchannel_logout_supported', 'backchannel_logout_session_supported', 'revocation_endpoint',
+			'revocation_endpoint_auth_methods_supported', 'introspection_endpoint',
+			'introspection_endpoint_auth_methods_supported', 'code_challenge_methods_supported',
+			'device_authorization_endpoint', 'pushed_authorization_request_endpoint',
+			'require_pushed_authorization_requests', 'mtls_endpoint_aliases', 'tls_client_certificate_bound_access_tokens',
+		];
+		return \array_intersect_key((array)$dokument, \array_flip($erlaubt));
+	}
+
+	/**
+	 * Routing-Cookie nur mit unbedenklichem Namen und festen Zusätzen: Name
+	 * und Zusätze waren freie Formularfelder, ein Kunden-Admin konnte damit
+	 * Cookies wie oc_sessionPassphrase für die gemeinsame Domain setzen
+	 * (Audit 05.12.2026). Die Vorgabe (owncloud-selector, path=/;) gilt wie bisher.
+	 */
+	public static function routingCookie(string $name, string $wert, string $zusaetze): ?string {
+		if (!\preg_match('/^[A-Za-z0-9_-]{1,64}$/', $name) || \stripos($name, 'oc') === 0) {
+			return null;
+		}
+		$erlaubt = [];
+		foreach (\explode(';', $zusaetze) as $teil) {
+			$teil = \trim($teil);
+			if ($teil === '') {
+				continue;
+			}
+			[$schluessel, $inhalt] = \array_pad(\explode('=', $teil, 2), 2, null);
+			$schluessel = \strtolower(\trim((string)$schluessel));
+			$inhalt = $inhalt === null ? null : \trim($inhalt);
+			if ($schluessel === 'path' && $inhalt !== null && \preg_match('#^/[A-Za-z0-9/._~-]*$#', $inhalt)) {
+				$erlaubt[] = 'path=' . $inhalt;
+			} elseif ($schluessel === 'max-age' && $inhalt !== null && \preg_match('/^-?\d{1,10}$/', $inhalt)) {
+				$erlaubt[] = 'max-age=' . $inhalt;
+			} elseif ($schluessel === 'samesite' && $inhalt !== null && \in_array(\strtolower($inhalt), ['lax', 'strict', 'none'], true)) {
+				$erlaubt[] = 'samesite=' . \strtolower($inhalt);
+			} elseif (($schluessel === 'secure' || $schluessel === 'httponly') && $inhalt === null) {
+				$erlaubt[] = $schluessel;
+			}
+		}
+		// Nur Zeichen kodieren, die in einem Cookie-Wert nicht stehen dürfen
+		// (RFC 6265 cookie-octet); übliche Werte bleiben wie bisher.
+		$wert = (string)\preg_replace_callback(
+			'/[^\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]/',
+			static fn (array $zeichen): string => \rawurlencode($zeichen[0]),
+			$wert
+		);
+		return $name . '=' . $wert . ';' . ($erlaubt !== [] ? \implode(';', $erlaubt) . ';' : '');
 	}
 
 	/**
@@ -145,6 +213,11 @@ class LoginFlowController extends Controller {
 			$this->autoProvisioningService->updateAccountInfo($user, $userInfo);
 		}
 
+		// Modified by BW-Tech GmbH on 2026-12-06: new session id for the
+		// authenticated session (as the password login does). The anonymous
+		// session of the flow could otherwise be fixed in advance by a third party.
+		$this->session->regenerateId(true);
+
 		// trigger login process
 		if ($this->userSession->createSessionToken($this->request, $user->getUID(), $user->getUID())
 			&& $this->userSession->loginUser($user, null, OpenIdConnectAuthModule::class)) {
@@ -157,9 +230,11 @@ class LoginFlowController extends Controller {
 				/* @phan-suppress-next-line PhanTypeExpectedObjectPropAccess */
 				$sid = $openid->getIdTokenPayload()->sid;
 				$this->session->set('oca.openid-connect.session-id', $sid);
+				// Marke mit Zeitstempel und Laufzeit; SessionVerifier verlängert sie,
+				// solange die Sitzung genutzt wird (bis 3.1.0 dauerhaft im Memcache)
 				$this->memCacheFactory
 					->create('oca.openid-connect.sessions')
-					->set($sid, true);
+					->set($sid, \time(), SessionVerifier::sidTtl());
 			} else {
 				$this->logger->debug('Id token holds no sid');
 			}
@@ -174,8 +249,13 @@ class LoginFlowController extends Controller {
 			$attribute = $openIdConfig['ocis-routing-policy-claim']
 				?? $openIdConfig['ocis-routing-poclicy-claim']
 				?? 'ocis.routing.policy';
-			if (\property_exists($userInfo, $attribute)) {
-				$response->addHeader('Set-Cookie', "$cookieName={$userInfo->$attribute};$cookieDirectives");
+			if (\property_exists($userInfo, $attribute) && \is_scalar($userInfo->$attribute)) {
+				$cookie = self::routingCookie((string)$cookieName, (string)$userInfo->$attribute, (string)$cookieDirectives);
+				if ($cookie !== null) {
+					$response->addHeader('Set-Cookie', $cookie);
+				} else {
+					$this->logger->warning('OpenID::login: routing cookie not set, its name is not allowed');
+				}
 			}
 			return $response;
 		}

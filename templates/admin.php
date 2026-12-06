@@ -29,7 +29,8 @@
 			</p>
 			<p>
 				<label for="openidconnect-client-secret"><?php p($l->t('Client secret')); ?> <span class="openidconnect-required-marker">*</span></label>
-				<input type="password" id="openidconnect-client-secret" name="client-secret" required="required" autocomplete="new-password" />
+				<input type="password" id="openidconnect-client-secret" name="client-secret" autocomplete="new-password" aria-describedby="openidconnect-secret-hint" />
+				<span class="openidconnect-hint" id="openidconnect-secret-hint"><?php p($l->t('Leave empty to keep the saved secret.')); ?></span>
 			</p>
 			<p>
 				<label for="openidconnect-scopes"><?php p($l->t('Scopes')); ?></label>
@@ -120,7 +121,7 @@
 			</p>
 			<p>
 				<label for="openidconnect-token-introspection-client-secret"><?php p($l->t('Introspection client secret')); ?></label>
-				<input type="password" id="openidconnect-token-introspection-client-secret" name="token-introspection-endpoint-client-secret" autocomplete="new-password" />
+				<input type="password" id="openidconnect-token-introspection-client-secret" name="token-introspection-endpoint-client-secret" autocomplete="new-password" aria-describedby="openidconnect-secret-hint" />
 			</p>
 			<p>
 				<label for="openidconnect-exchange-token-mode-before-introspection"><?php p($l->t('Token exchange mode')); ?></label>
@@ -142,10 +143,6 @@
 
 		<fieldset>
 			<legend><?php p($l->t('Advanced')); ?></legend>
-			<p class="checkbox-row">
-				<input type="checkbox" id="openidconnect-insecure" name="insecure" value="1" />
-				<label for="openidconnect-insecure"><?php p($l->t('Disable TLS verification')); ?></label>
-			</p>
 			<p class="checkbox-row">
 				<input type="checkbox" id="openidconnect-jwt-self-signed-jwk-header-supported" name="jwt-self-signed-jwk-header-supported" value="1" />
 				<label for="openidconnect-jwt-self-signed-jwk-header-supported"><?php p($l->t('Allow self-signed JWK headers')); ?></label>

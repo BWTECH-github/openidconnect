@@ -61,7 +61,8 @@ class ClientProviderFailureTest extends TestCase {
 			'client-id' => 'owncloud-client',
 			'client-secret' => 'secret',
 		]));
-		$config->method('getSystemValue')->willReturnArgument(1);
+		// Die Ausfalltests laufen ohne den Wächter für ausgehende Anfragen (eigener Test)
+		$config->method('getSystemValue')->willReturnCallback(static fn ($key, $default = '') => $key === 'openid-connect.restrict-outbound' ? false : $default);
 		$this->logger = $this->createMock(ILogger::class);
 		$this->http = $this->createMock(IClient::class);
 		$clientService = $this->createMock(IClientService::class);

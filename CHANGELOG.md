@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
+## [2.4.10] - 2026-12-06
+
+### Fixed
+
+- Sicherheit verbessert.
+
+### Changed
+
+- Verwaltung: Geheimnisse (Client-Secret, Introspection-Secret) stehen nicht im Formular. Ein leeres Feld behält das gespeicherte Geheimnis.
+- Die Option „TLS-Zertifikatsprüfung abschalten“ ist entfernt; sie hatte keine Wirkung.
+
 ## [2.4.9] - 2026-12-02
 
 ### Fixed

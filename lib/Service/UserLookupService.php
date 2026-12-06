@@ -25,6 +25,7 @@ namespace OCA\OpenIdConnect\Service;
 use OC\HintException;
 use OC\User\LoginException;
 use OCA\OpenIdConnect\Client;
+use OCP\IGroupManager;
 use OCP\IUser;
 use OCP\IUserManager;
 
@@ -33,6 +34,7 @@ class UserLookupService {
 		private readonly IUserManager $userManager,
 		private readonly Client $client,
 		private readonly AutoProvisioningService $autoProvisioningService,
+		private ?IGroupManager $groupManager = null,
 	) {
 	}
 
@@ -50,7 +52,6 @@ class UserLookupService {
 		if (!\property_exists($userInfo, $attribute)) {
 			throw new LoginException("Configured attribute $attribute is not known.");
 		}
-
 		if ($searchByEmail) {
 			$user = $this->userManager->getByEmail($userInfo->$attribute);
 			if (!$user) {
@@ -64,6 +65,7 @@ class UserLookupService {
 				throw new LoginException("{$userInfo->$attribute} is not unique.");
 			}
 			$this->validUser($user[0]);
+			$this->assertEmailMayIdentify($user[0], $userInfo, $openIdConfig, true);
 			return $user[0];
 		}
 		$user = $this->userManager->get($userInfo->$attribute);
@@ -74,7 +76,33 @@ class UserLookupService {
 			throw new LoginException("User {$userInfo->$attribute} is not known.");
 		}
 		$this->validUser($user);
+		$this->assertEmailMayIdentify($user, $userInfo, $openIdConfig, \strcasecmp($attribute, 'email') === 0);
 		return $user;
+	}
+
+	/**
+	 * Modified by BW-Tech GmbH on 2026-12-06: an e-mail address the provider
+	 * itself marks as unverified (email_verified=false) does not lead to an
+	 * administrator account. With Keycloak's defaults a user can enter any
+	 * address in the account console and would sign in as the administrator
+	 * who has it. Other accounts work as before: Keycloak with LDAP federation
+	 * and without "Trust Email" marks every address as unverified. Providers
+	 * without the claim (Entra ID) are not affected; 'allow-unverified-email'
+	 * => true restores the old behaviour for administrators as well.
+	 *
+	 * @throws LoginException
+	 */
+	private function assertEmailMayIdentify(IUser $user, $userInfo, array $openIdConfig, bool $byEmail): void {
+		if (!$byEmail || !empty($openIdConfig['allow-unverified-email']) || !\property_exists($userInfo, 'email_verified')) {
+			return;
+		}
+		if ($userInfo->email_verified !== false && $userInfo->email_verified !== 'false') {
+			return;
+		}
+		$this->groupManager ??= \OC::$server->getGroupManager();
+		if ($this->groupManager->isAdmin($user->getUID())) {
+			throw new LoginException('E-mail address of an administrator is not verified by the provider.');
+		}
 	}
 
 	private function validUser(IUser $user): void {

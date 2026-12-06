@@ -50,13 +50,17 @@ class SessionVerifier {
 		// verify open id token/session
 		$sid = $this->session->get('oca.openid-connect.session-id');
 		if ($sid) {
-			$sessionValid = $this->cacheFactory
-				->create('oca.openid-connect.sessions')
-				->get($sid);
+			$sitzungen = $this->cacheFactory->create('oca.openid-connect.sessions');
+			$sessionValid = $sitzungen->get($sid);
 			if (!$sessionValid) {
 				$this->logger->debug("Session $sid is no longer valid -> logout");
 				$this->logout();
 				return;
+			}
+			// Marke gleitend verlängern, höchstens einmal pro Stunde. Marken aus
+			// 3.1.0 und früher (true, ohne Laufzeit) bekommen so eine.
+			if (!\is_int($sessionValid) || $sessionValid < \time() - 3600) {
+				$sitzungen->set($sid, \time(), self::sidTtl());
 			}
 		}
 
@@ -74,7 +78,7 @@ class SessionVerifier {
 		});
 
 		// cache access token information
-		$exp = $this->getCache()->get($accessToken);
+		$exp = $this->getCache()->get(self::cacheKey($accessToken));
 		if ($exp !== null) {
 			try {
 				$this->refreshToken($exp);
@@ -86,7 +90,14 @@ class SessionVerifier {
 
 		try {
 			$expiry = $client->verifyToken($accessToken);
-			$this->getCache()->set($accessToken, $expiry);
+			if ($expiry === null) {
+				// Ohne Ablaufdatum (undurchsichtiges Token ohne Introspection) wie
+				// bisher: nicht zwischenspeichern, gleich erneuern, falls es geht.
+				// Die Web-Sitzung selbst beruht auf dem geprüften ID-Token.
+				$this->refreshToken(\time());
+				return;
+			}
+			$this->getCache()->set(self::cacheKey($accessToken), $expiry, self::cacheTtl($expiry));
 			/* @phan-suppress-next-line PhanTypeExpectedObjectPropAccess */
 			$this->refreshToken($expiry);
 		} catch (ProviderRequestException) {
@@ -145,19 +156,63 @@ class SessionVerifier {
 	}
 
 	/**
+	 * Laufzeit der Sitzungsmarke (Backchannel-Logout): so lange, wie eine
+	 * ungenutzte Sitzung gilt (session_lifetime), plus die Stunde, in der
+	 * verifySession() sie nicht neu schreibt. Eine genutzte Sitzung endet so nie
+	 * wegen der Marke.
+	 */
+	public static function sidTtl(): int {
+		return \max(3600, (int)\OC::$server->getConfig()->getSystemValue('session_lifetime', 60 * 60 * 24)) + 3600;
+	}
+
+	/** Schlüssel ohne das rohe Token */
+	public static function cacheKey(string $token): string {
+		return 'tok:' . \hash('sha256', $token);
+	}
+
+	/**
+	 * Lebensdauer eines Eintrags: bis zum Ablauf des Tokens (mindestens 1 s,
+	 * höchstens 1 Tag). Ohne TTL legte jede Erneuerung einen dauerhaften
+	 * Schlüssel im gemeinsamen Redis an.
+	 */
+	public static function cacheTtl(int $expiry): int {
+		return \max(1, \min($expiry - \time(), 86400));
+	}
+
+	/**
+	 * Wann erneuert wird: höchstens 5 Minuten vor Ablauf, bei kurzen Token
+	 * (Keycloak-Vorgabe 5 Minuten) erst ab der halben Laufzeit. Vorher löste
+	 * jede Anfrage direkt nach der Ausstellung eine Erneuerung aus.
+	 */
+	public static function refreshThreshold(int $lifetime): int {
+		return \max(0, \min(300, \intdiv(\max(0, $lifetime), 2)));
+	}
+
+	/**
 	 * @throws OpenIDConnectClientException
 	 * @throws HintException
 	 * @throws \JsonException
 	 */
 	private function refreshToken($exp): void {
 		$expiring = $exp - \time();
-		if ($expiring < 5 * 60) {
+		$payload = $this->client->getAccessTokenPayload();
+		$lifetime = ($payload !== null && isset($payload->iat) && \is_numeric($payload->iat)) ? (int)$exp - (int)$payload->iat : 600;
+		if ($expiring < self::refreshThreshold($lifetime)) {
 			$refreshToken = $this->session->get('oca.openid-connect.refresh-token');
 			if ($refreshToken) {
 				$response = $this->client->refreshToken($refreshToken);
-				$this->logger->debug('RefreshToken response: ' . \json_encode($response, JSON_THROW_ON_ERROR));
+				// Nie die Antwort selbst: Sie trägt gültige Zugriffs-, Refresh- und ID-Token.
+				$this->logger->debug('RefreshToken response: ' . \json_encode([
+					'has_access_token' => isset($response->access_token),
+					'has_refresh_token' => isset($response->refresh_token),
+					'has_id_token' => isset($response->id_token),
+					'expires_in' => $response->expires_in ?? null,
+				]));
 				if (\property_exists($response, 'error')) {
-					$this->logger->error('Refresh token failed: ' . \json_encode($response, JSON_THROW_ON_ERROR));
+					$this->logger->error('Refresh token failed: ' . \json_encode([
+						'error' => $response->error,
+						'error_description' => $response->error_description ?? null,
+					]));
 					$this->logout();
 					throw new HintException("Verifying token failed: $response->error");
 				}

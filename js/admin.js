@@ -14,7 +14,6 @@
 		var $raw = $('#openidconnect-raw-config');
 		var boolFields = [
 			'autoRedirectOnLoginPage',
-			'insecure',
 			'use-access-token-payload-for-user-info',
 			'use-access-token-introspection-for-user-info',
 			'jwt-self-signed-jwk-header-supported',
@@ -56,6 +55,11 @@
 
 			$.each(config, function (name, value) {
 				setField(name, value);
+			});
+			// Gespeicherte Geheimnisse kommen nicht an die Seite; der Platzhalter
+			// zeigt, dass eines gesetzt ist (leer lassen = behalten)
+			$.each(['client-secret', 'token-introspection-endpoint-client-secret'], function (_, name) {
+				$form.find(fieldSelector(name)).attr('placeholder', config[name + '-set'] ? '••••••••' : '');
 			});
 		}
 

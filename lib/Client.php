@@ -28,9 +28,14 @@ require_once __DIR__ . '/bootstrap.php';
 loadComposerDependencies();
 assertComposerDependencies();
 
+use GuzzleHttp\Psr7\Uri;
+use GuzzleHttp\Psr7\UriResolver;
 use Jumbojett\OpenIDConnectClient;
 use Jumbojett\OpenIDConnectClientException;
+use OCA\OpenIdConnect\Service\OutboundUrlGuard;
 use OCP\Http\Client\IClientService;
+use OCP\ICache;
+use OCP\ICacheFactory;
 use OCP\IConfig;
 use OCP\ILogger;
 use OCP\ISession;
@@ -55,6 +60,12 @@ class Client extends OpenIDConnectClient {
 	 */
 	private ?\Throwable $unreachableCause = null;
 
+	/** Ausgehende Anfragen im SaaS-Betrieb nur an öffentliche Ziele */
+	private OutboundUrlGuard $urlGuard;
+
+	/** So lange gilt ein geholtes Discovery-Dokument (Sekunden). */
+	private const DISCOVERY_TTL = 300;
+
 	/**
 	 * @throws \JsonException
 	 */
@@ -64,7 +75,9 @@ class Client extends OpenIDConnectClient {
 		private readonly ISession $session,
 		private readonly ILogger $logger,
 		private readonly IClientService $clientService,
+		private readonly ?ICacheFactory $cacheFactory = null,
 	) {
+		$this->urlGuard = new OutboundUrlGuard($this->config);
 		$openIdConfig = $this->getOpenIdConfig();
 		if ($openIdConfig === null) {
 			return;
@@ -132,7 +145,10 @@ class Client extends OpenIDConnectClient {
 	public function getWellKnownConfig(): object {
 		if ($this->wellKnownConfig === null) {
 			$well_known_config_url = \rtrim($this->getProviderURL(), '/') . '/.well-known/openid-configuration';
-			$body = $this->fetchURL($well_known_config_url);
+			$cache = $this->discoveryCache();
+			$schluessel = \hash('sha256', $well_known_config_url);
+			$gemerkt = $cache !== null ? $cache->get($schluessel) : null;
+			$body = \is_string($gemerkt) ? $gemerkt : $this->fetchURL($well_known_config_url);
 			try {
 				$document = \json_decode((string)$body, false, 512, JSON_THROW_ON_ERROR);
 			} catch (\JsonException) {
@@ -148,9 +164,19 @@ class Client extends OpenIDConnectClient {
 				);
 				throw new ProviderRequestException();
 			}
+			if ($cache !== null && !\is_string($gemerkt)) {
+				$cache->set($schluessel, (string)$body, self::DISCOVERY_TTL);
+			}
 			$this->wellKnownConfig = $document;
 		}
 		return $this->wellKnownConfig;
+	}
+
+	private function discoveryCache(): ?ICache {
+		if ($this->cacheFactory === null || !$this->cacheFactory->isAvailable()) {
+			return null;
+		}
+		return $this->cacheFactory->create('oca.openid-connect.discovery');
 	}
 
 	public function mode() {
@@ -195,7 +221,7 @@ class Client extends OpenIDConnectClient {
 			// Log only the expiry, never the decoded claims (they carry PII).
 			$this->logger->debug('Access token verified (exp: ' . ($payload->exp ?? 'n/a') . ')');
 			/* @phan-suppress-next-line PhanTypeExpectedObjectPropAccess */
-			return $payload->exp;
+			return isset($payload->exp) && \is_numeric($payload->exp) ? (int)$payload->exp : null;
 		}
 
 		# use token introspection to verify the token
@@ -238,7 +264,7 @@ class Client extends OpenIDConnectClient {
 			$clientId = $config['client-id'] ?? $this->getClientID();
 			$this->verifyAudience($introData, $this->getExpectedAudiences($config, $clientId), isset($config['audience']), $clientId);
 		}
-		return $introData->exp;
+		return isset($introData->exp) && \is_numeric($introData->exp) ? (int)$introData->exp : null;
 	}
 
 	/**
@@ -477,6 +503,7 @@ class Client extends OpenIDConnectClient {
 		$openIdConfig = $this->getOpenIdConfig();
 		if (isset($openIdConfig['use-access-token-payload-for-user-info']) && $openIdConfig['use-access-token-payload-for-user-info']) {
 			if ($payload = $this->getAccessTokenPayload()) {
+				$this->assertPayloadUsable($payload, $openIdConfig);
 				return $payload;
 			}
 		}
@@ -496,6 +523,27 @@ class Client extends OpenIDConnectClient {
 		}
 
 		return $this->requestUserInfo();
+	}
+
+	/**
+	 * Der Token-Inhalt dient als Identität ('use-access-token-payload-for-user-info'):
+	 * nicht vor seinem Gültigkeitsbeginn (nbf, 5 Minuten Spielraum) und, wenn
+	 * 'accepted-issuers' gesetzt ist, nur von einem dieser Aussteller.
+	 *
+	 * @throws OpenIDConnectClientException
+	 */
+	private function assertPayloadUsable(object $payload, array $openIdConfig): void {
+		if (isset($payload->nbf) && \is_numeric($payload->nbf) && (int)$payload->nbf > \time() + 300) {
+			throw new OpenIDConnectClientException('Token is not yet valid.');
+		}
+		$erlaubt = $openIdConfig['accepted-issuers'] ?? null;
+		if (\is_array($erlaubt) && $erlaubt !== []) {
+			$aussteller = \rtrim((string)($payload->iss ?? ''), '/');
+			$liste = \array_map(static fn ($i): string => \rtrim((string)$i, '/'), $erlaubt);
+			if ($aussteller === '' || !\in_array($aussteller, $liste, true)) {
+				throw new OpenIDConnectClientException('Token issuer is not accepted.');
+			}
+		}
 	}
 
 	public function getIdentityClaim() {
@@ -633,6 +681,15 @@ class Client extends OpenIDConnectClient {
 			throw new ProviderRequestException($this->unreachableCause);
 		}
 		$this->logger->debug("Fetching URL: $url");
+		try {
+			$zielOptionen = $this->urlGuard->requestOptions((string)$url);
+		} catch (ProviderRequestException $ex) {
+			$this->logger->warning(
+				'OpenID Connect provider request refused: ' . ($ex->getPrevious() !== null ? $ex->getPrevious()->getMessage() : $ex->getMessage()),
+				['app' => 'OpenID']
+			);
+			throw $ex;
+		}
 
 		$parsedHeaders = [];
 		foreach ($headers as $header) {
@@ -648,12 +705,24 @@ class Client extends OpenIDConnectClient {
 			// jede Anfrage an einem Anbieter, der Pakete verwirft, bis zum
 			// Verbindungs-Timeout des Systems und hält so lange einen PHP-Prozess.
 			'timeout' => $this->getTimeout(),
-		];
+		] + $zielOptionen;
 
 		try {
 			$client = $this->clientService->newClient();
 			if ($post_body === null) {
 				$response = $client->get($url, $params);
+				// Im SaaS-Betrieb folgt der Kern-Client keiner Umleitung von selbst:
+				// Jede Station wird wie die erste geprüft und an ihre Adresse
+				// gebunden, wie bisher bis zu fünf.
+				for ($station = 0; $zielOptionen !== [] && $station < 5 && \in_array($response->getStatusCode(), [301, 302, 303, 307, 308], true); $station++) {
+					$location = $response->getHeader('Location');
+					if ($location === '') {
+						break;
+					}
+					$url = (string)UriResolver::resolve(new Uri((string)$url), new Uri($location));
+					$params = \array_merge($params, $this->urlGuard->requestOptions($url));
+					$response = $client->get($url, $params);
+				}
 				return $this->processResponseAndGetBody($response);
 			}
 
@@ -668,6 +737,13 @@ class Client extends OpenIDConnectClient {
 			}
 
 			return $this->processResponseAndGetBody($client->post($url, $params));
+		} catch (ProviderRequestException $ex) {
+			// Umleitung auf ein nicht erlaubtes Ziel (siehe oben)
+			$this->logger->warning(
+				'OpenID Connect provider request refused: ' . ($ex->getPrevious() !== null ? $ex->getPrevious()->getMessage() : $ex->getMessage()),
+				['app' => 'OpenID']
+			);
+			throw $ex;
 		} catch (\Exception $ex) {
 			// keine Antwort erhalten (DNS, Verbindung, TLS-Aufbau, Timeout)
 			if ($ex instanceof NetworkExceptionInterface) {
@@ -707,10 +783,22 @@ class Client extends OpenIDConnectClient {
 	#[\Override]
 	protected function verifyJWKHeader($jwk) {
 		$openIdConfig = $this->getOpenIdConfig();
-		if (isset($openIdConfig['jwt-self-signed-jwk-header-supported']) && $openIdConfig['jwt-self-signed-jwk-header-supported']) {
-			return;
+		if (!isset($openIdConfig['jwt-self-signed-jwk-header-supported']) || !$openIdConfig['jwt-self-signed-jwk-header-supported']) {
+			throw new OpenIDConnectClientException('Self signed JWK header is not valid');
 		}
-		throw new OpenIDConnectClientException('Self signed JWK header is not valid');
+		// Bis 3.1.0 galt jeder Schlüssel aus dem Token-Kopf: Ein selbst erzeugtes
+		// Token mit eigenem Schlüssel und der öffentlichen client-id meldete über
+		// Bearer als beliebiges Konto an (Audit 05.12.2026). Jetzt zählt der Kopf
+		// nur, wenn er einen Schlüssel aus den JWKS des Anbieters trägt.
+		$jwksUri = $this->getProviderConfigValue('jwks_uri');
+		$jwks = \json_decode((string)$this->fetchURL($jwksUri), false);
+		foreach ((\is_object($jwks) && \is_array($jwks->keys ?? null)) ? $jwks->keys : [] as $schluessel) {
+			if (\is_object($jwk) && \is_object($schluessel) && isset($schluessel->n, $schluessel->e, $jwk->n, $jwk->e)
+				&& \hash_equals((string)$schluessel->n, (string)$jwk->n) && \hash_equals((string)$schluessel->e, (string)$jwk->e)) {
+				return;
+			}
+		}
+		throw new OpenIDConnectClientException('Self signed JWK header does not match a key of the provider');
 	}
 
 	/**

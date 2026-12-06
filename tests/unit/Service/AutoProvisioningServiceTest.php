@@ -89,8 +89,16 @@ class AutoProvisioningServiceTest extends TestCase {
 			$logger,
 			$this->client,
 			$dispatcher,
-			$secureRandom
+			$secureRandom,
+			// ohne Wächter für ausgehende Anfragen (eigener Test OutboundUrlGuardTest)
+			new \OCA\OpenIdConnect\Service\OutboundUrlGuard($this->configOhneWaechter())
 		);
+	}
+
+	private function configOhneWaechter(): \OCP\IConfig {
+		$config = $this->createMock(\OCP\IConfig::class);
+		$config->method('getSystemValue')->willReturnCallback(static fn ($key, $default = '') => $key === 'openid-connect.restrict-outbound' ? false : $default);
+		return $config;
 	}
 
 	/**
