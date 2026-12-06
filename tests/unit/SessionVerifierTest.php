@@ -255,7 +255,7 @@ class SessionVerifierTest extends TestCase {
 		$this->client->method('getOpenIdConfig')->willReturn(['client-id' => 'owncloud-client']);
 		$this->client->method('getAccessTokenPayload')->willReturn((object)['exp' => $exp, 'aud' => 'owncloud-client']);
 
-		$cache->expects(self::once())->method('set')->with(SessionVerifier::cacheKey('access-123456'), $exp, self::greaterThan(3500));
+		$cache->expects(self::once())->method('set')->with(SessionVerifier::cacheKey('access-123456'), ['exp' => $exp, 'iat' => null], self::greaterThan(3500));
 		$this->userSession->expects(self::never())->method('logout');
 		$this->client->expects(self::once())->method('setAccessToken')->with('access-123456');
 
@@ -278,7 +278,7 @@ class SessionVerifierTest extends TestCase {
 		$this->client->method('getOpenIdConfig')->willReturn(['client-id' => 'owncloud-client']);
 		$this->client->method('introspectToken')->willReturn((object)['active' => true, 'exp' => $exp, 'client_id' => 'owncloud-client']);
 
-		$cache->expects(self::once())->method('set')->with(SessionVerifier::cacheKey('access-123456'), $exp, self::greaterThan(3500));
+		$cache->expects(self::once())->method('set')->with(SessionVerifier::cacheKey('access-123456'), ['exp' => $exp, 'iat' => null], self::greaterThan(3500));
 		$this->userSession->expects(self::never())->method('logout');
 		$this->client->expects(self::once())->method('setAccessToken')->with('access-123456');
 

@@ -79,11 +79,19 @@ class SessionVerifier {
 			$this->afterLogout($accessToken, $idToken);
 		});
 
-		// cache access token information
-		$exp = $this->getCache()->get(self::cacheKey($accessToken));
-		if ($exp !== null) {
+		// cache access token information (Ablauf und Ausstellung, damit die
+		// Erneuerungsschwelle auch bei einem Treffer die Laufzeit kennt)
+		$gemerkt = $this->getCache()->get(self::cacheKey($accessToken));
+		if (\is_array($gemerkt) && isset($gemerkt['exp'])) {
+			$gemerkt = ['exp' => (int)$gemerkt['exp'], 'iat' => isset($gemerkt['iat']) ? (int)$gemerkt['iat'] : null];
+		} elseif (\is_int($gemerkt) || (\is_string($gemerkt) && \is_numeric($gemerkt))) {
+			$gemerkt = ['exp' => (int)$gemerkt, 'iat' => null];
+		} else {
+			$gemerkt = null;
+		}
+		if ($gemerkt !== null) {
 			try {
-				$this->refreshToken($exp);
+				$this->refreshToken($gemerkt['exp'], $gemerkt['iat']);
 			} catch (ProviderRequestException) {
 				$this->endSessionWithoutProvider();
 			}
@@ -96,12 +104,14 @@ class SessionVerifier {
 				// Ohne Ablaufdatum (undurchsichtiges Token ohne Introspection) wie
 				// bisher: nicht zwischenspeichern, gleich erneuern, falls es geht.
 				// Die Web-Sitzung selbst beruht auf dem geprüften ID-Token.
-				$this->refreshToken(\time());
+				$this->refreshToken(\time(), null);
 				return;
 			}
-			$this->getCache()->set(self::cacheKey($accessToken), $expiry, self::cacheTtl($expiry));
+			$payload = $client->getAccessTokenPayload();
+			$iat = ($payload !== null && isset($payload->iat) && \is_numeric($payload->iat)) ? (int)$payload->iat : null;
+			$this->getCache()->set(self::cacheKey($accessToken), ['exp' => $expiry, 'iat' => $iat], self::cacheTtl($expiry));
 			/* @phan-suppress-next-line PhanTypeExpectedObjectPropAccess */
-			$this->refreshToken($expiry);
+			$this->refreshToken($expiry, $iat);
 		} catch (ProviderRequestException) {
 			$this->endSessionWithoutProvider();
 		} catch (\Exception $ex) {
@@ -164,7 +174,10 @@ class SessionVerifier {
 	 * wegen der Marke.
 	 */
 	public static function sidTtl(): int {
-		return \max(3600, (int)\OC::$server->getConfig()->getSystemValue('session_lifetime', 60 * 60 * 24)) + 3600;
+		$ttl = \max(3600, (int)\OC::$server->getConfig()->getSystemValue('session_lifetime', 60 * 60 * 24)) + 3600;
+		// Memcached deutet mehr als 30 Tage als Zeitpunkt (Unix-Zeit) - die Marke
+		// wäre sofort abgelaufen
+		return \min($ttl, 30 * 24 * 3600);
 	}
 
 	/** Schlüssel ohne das rohe Token */
@@ -195,10 +208,10 @@ class SessionVerifier {
 	 * @throws HintException
 	 * @throws \JsonException
 	 */
-	private function refreshToken($exp): void {
+	private function refreshToken(int $exp, ?int $iat): void {
 		$expiring = $exp - \time();
-		$payload = $this->client->getAccessTokenPayload();
-		$lifetime = ($payload !== null && isset($payload->iat) && \is_numeric($payload->iat)) ? (int)$exp - (int)$payload->iat : 600;
+		// Laufzeit aus Ausstellung und Ablauf; unbekannt: 10 Minuten (Schwelle 5)
+		$lifetime = $iat !== null ? $exp - $iat : 600;
 		if ($expiring < self::refreshThreshold($lifetime)) {
 			$refreshToken = $this->session->get('oca.openid-connect.refresh-token');
 			if ($refreshToken) {

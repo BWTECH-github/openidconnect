@@ -13,7 +13,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 ### Geändert
 
 - Verwaltung: Geheimnisse (Client-Secret, Introspection-Secret) stehen nicht im Formular. Ein leeres Feld behält das gespeicherte Geheimnis.
-- Gruppen vom Anbieter: Auch Desktop- und Mobil-Clients sowie Token-Erneuerungen gleichen die Gruppen an, wenn ihr Token den Claim enthält.
+- Gruppen vom Anbieter: Auch Token-Erneuerungen der Browser-Sitzung gleichen die Gruppen an, wenn das neue ID-Token den Claim enthält.
+- Neue Einstellung `openid-connect.outbound-allow` in der config.php für Anbieter im eigenen Netz (siehe README).
 - Die Option „TLS-Zertifikatsprüfung abschalten“ ist entfernt; sie hatte keine Wirkung.
 
 ## [3.1.0] - 2026-12-04

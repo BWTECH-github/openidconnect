@@ -61,7 +61,7 @@ class AccountLoginException extends LoginException {
 			self::PROVISIONING_DISABLED => 'auto provisioning is disabled',
 			self::PROVISIONING_CLAIM_MISSING => 'the claim or value required for auto provisioning is missing' . $zusatz,
 			self::ACCOUNT_CREATION_FAILED => 'creating the account failed',
-			self::EMAIL_NOT_VERIFIED => 'the provider marks the e-mail address of an administrator as not verified (email_verified=false)',
+			self::EMAIL_NOT_VERIFIED => 'the e-mail address is not verified (email_verified=false) and the administrator account is bound to another identity of the provider (reset: occ user:setting <uid> openidconnect admin-subject --delete)',
 			default => 'no usable account for the identity',
 		};
 	}

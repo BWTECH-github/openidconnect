@@ -92,12 +92,12 @@ $CONFIG = [
 | `use-access-token-introspection-for-user-info` | bool | Use introspection results as the user-info source. |
 | `jwt-self-signed-jwk-header-supported` | bool | Accept a JWK embedded in the token header. The key must be one of the provider's JWKS (`jwks_uri`). |
 | `accepted-issuers` | string[] | Optional. Tokens are only accepted from these `iss` values (trailing slash ignored). Unset: every issuer the provider's keys sign for, as before. |
-| `allow-unverified-email` | bool | Off by default: an e-mail address the provider marks as unverified (`email_verified: false`) does not sign in to an administrator account. Other accounts are not affected. `true` lifts this. |
+| `allow-unverified-email` | bool | Off by default: when the provider marks the e-mail address as unverified (`email_verified: false`) and the identity claim is `email`, an administrator or group administrator account is bound to the provider's `sub` at its first such login and afterwards only accepts that `sub` (a different provider URL binds anew). Working logins are not affected; other accounts, verified addresses and providers without the claim (Entra ID) neither. `true` switches the binding off. Reset a binding with `occ user:setting <uid> openidconnect admin-subject --delete`. |
 | `token-aud-check` | bool | **On by default.** The access token must name this relying party, so a token the same issuer minted for another client is rejected (OC10-115, OC10-147). The token is accepted when `aud` contains the expected audience (the `client-id`, or `audience` below); failing that, when the most authoritative client-naming claim it carries — `azp`, then `appid`, then `client_id` (RFC 7662 §2.2) — equals the `client-id`. That is why an IdP that puts a resource name into `aud` or leaves it out (Keycloak writes `account` or nothing, Entra ID v1.0 the App ID URI, AD FS `microsoft:identityserver:…`) keeps working, including configurations taken over from server version 10. Set to `false` only for an IdP that can neither be fixed nor name this instance: that reopens both findings. |
 | `audience` | string or list | Optional, same key as upstream openidconnect 2.3.5/2.4.2. The value(s) the provider sends in `aud`; they **replace** the `client-id` as the expected audience and switch the `azp`/`appid`/`client_id` fallback off. Only set it to a value that only this instance can be issued a token for. An empty string or list rejects every token. |
 | `ocis-routing-policy-claim` | string | User-info claim that drives the routing-policy cookie. |
-| `ocis-routing-policy-cookie` | string | Cookie name (default `owncloud-selector`). |
-| `ocis-routing-policy-cookie-directives` | string | Cookie directives (default `path=/;`). |
+| `ocis-routing-policy-cookie` | string | Cookie name (default `owncloud-selector`). Letters, digits, `-` and `_`; names of the server's own cookies (`oc_…`, `oc<instance id>`) are refused. |
+| `ocis-routing-policy-cookie-directives` | string | Cookie directives (default `path=/;`). Taken over: `path`, `max-age`, `expires`, `samesite`, `secure`, `httponly`; `domain` only outside owncloud.online SaaS. |
 
 `use-token-introspection-endpoint` from openidconnect 1.0.0–2.1.x is not
 evaluated any more, as upstream since 2.2.0: a JWT is verified locally against
@@ -109,16 +109,25 @@ provider go through the core HTTP client, which always verifies TLS. Import
 the provider's CA with `occ security:certificates:import <file>` instead.
 
 Outside the configuration block, `config.php` takes
-`'openid-connect.restrict-outbound' => true|false`. When on, requests to the
-provider (discovery, JWKS, token, user info, introspection, profile picture)
-only reach public addresses: the host must resolve to public IPs only, the
-connection is pinned to the checked address and every redirect is checked
-the same way. Default: on in owncloud.online SaaS, off everywhere else, so a
-self-hosted provider in the local network keeps working.
+`'openid-connect.restrict-outbound' => true|false` (strings like `"true"` from
+`occ config:system:set` count as well). When on, requests to the provider
+(discovery, JWKS, token, user info, introspection, profile picture) only reach
+public addresses: the host must resolve to public IPs only (IPv4 through the
+system resolver including `/etc/hosts`, IPv6 from DNS), the connection is
+pinned to all checked addresses, numeric host forms such as `2130706433` are
+refused and every redirect is checked the same way (`Authorization` is not
+sent on to another host). The connection setup may take 5 seconds; a failed
+discovery request is remembered for one minute. Default: on in owncloud.online
+SaaS, off everywhere else, so a self-hosted provider in the local network keeps
+working. `'openid-connect.outbound-allow' => ['idp.intern.example',
+'10.20.0.0/16']` allows single hosts or networks despite the check (provider
+in the own data centre or behind a VPN).
 
 The settings page never shows stored secrets (`client-secret`,
 `token-introspection-endpoint-client-secret`); leaving the field empty keeps
-the stored value.
+the stored value, and the generated configuration shows `********` instead
+(fill in the secret yourself when copying it). Without a client secret, tokens
+signed with HMAC (`HS256` …) are refused.
 
 ### Auto provisioning
 
@@ -174,10 +183,12 @@ Also editable in *Administration → OpenID Connect → Groups from the provider
 - Use values only administrators of the provider can assign: app roles
   (`roles`) or group object IDs. Never map display names of groups users can
   create themselves (Teams, Microsoft 365 groups).
-- Desktop and mobile clients (bearer tokens) and token renewals adjust the
-  groups as well when their token carries the claim. A token without the
-  claim leaves the groups as they are; only the web login treats a missing
-  claim as "no role".
+- Token renewals of the web session adjust the groups as well when the new ID
+  token carries the claim. Bearer tokens do so only when the provider issued
+  them to this client (`azp`/`appid`/`client_id` = `client-id`); tokens of
+  desktop and mobile clients, which have client IDs of their own, change no
+  groups. A token without the claim leaves the groups as they are; only the
+  web login treats a missing claim as "no role".
 - A claim name is first looked up as a whole (e.g.
   `https://example.org/roles`), then as a path with dots.
 - Entra: define the app roles in the app registration (*App roles*), assign

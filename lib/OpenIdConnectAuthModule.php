@@ -169,19 +169,39 @@ class OpenIdConnectAuthModule implements IAuthModule {
 			$this->autoProvisioningService->updateAccountInfo($user, $userInfo);
 		}
 
-		// Gruppen vom Anbieter auch für Clients mit Bearer-Token angleichen (einmal
-		// je Token, danach greift der Cache). Fehlt der Claim im Token und in der
-		// Userinfo, bleibt alles, wie es ist. Scheitert der Abgleich, arbeitet der
-		// Client weiter wie bis 3.1.0 (ohne Abgleich) statt mit HTTP 500.
-		if ($this->groupSync !== null && $this->groupSync->enabled()) {
+		// Gruppen vom Anbieter auch mit Bearer-Token angleichen, aber nur mit
+		// Token, die für diesen Client ausgestellt sind (azp/appid/client_id =
+		// client-id): Desktop- und Mobil-Clients haben eigene Client-IDs, deren
+		// Token andere oder unvollständige Rollen tragen können - sie ändern wie
+		// bisher keine Gruppen. Fehlt der Claim, bleibt alles, wie es ist.
+		// Scheitert der Abgleich, arbeitet der Client weiter statt mit HTTP 500.
+		$payload = $this->client->getAccessTokenPayload();
+		if ($this->groupSync !== null && $this->groupSync->enabled() && self::issuedToClient($payload, (string)$this->client->getClientID())) {
 			try {
-				$this->groupSync->sync($user, $this->client->getAccessTokenPayload(), $userInfo, false);
+				$this->groupSync->sync($user, $payload, $userInfo, false);
 			} catch (\Throwable $ex) {
 				$this->logger->warning('OIDC group sync for a bearer token failed: ' . \get_class($ex));
 			}
 		}
 
 		return $user;
+	}
+
+	/**
+	 * Hat der Anbieter das Token für genau diesen Client ausgestellt? Der
+	 * maßgebliche Claim in der Rangfolge azp, appid, client_id (wie die
+	 * Zielgruppenprüfung des Clients).
+	 */
+	public static function issuedToClient(?object $payload, string $clientId): bool {
+		if ($payload === null || $clientId === '') {
+			return false;
+		}
+		foreach (['azp', 'appid', 'client_id'] as $claim) {
+			if (isset($payload->$claim) && \is_string($payload->$claim)) {
+				return \hash_equals($clientId, $payload->$claim);
+			}
+		}
+		return false;
 	}
 
 	private function updateCache(string $bearerToken, IUser $user, int $expiry): void {

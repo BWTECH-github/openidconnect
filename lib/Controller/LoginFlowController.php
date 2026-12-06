@@ -34,6 +34,7 @@ use OCA\OpenIdConnect\ProviderRequestException;
 use OCA\OpenIdConnect\Service\AccountLoginException;
 use OCA\OpenIdConnect\Service\AutoProvisioningService;
 use OCA\OpenIdConnect\Service\GroupSyncService;
+use OCA\OpenIdConnect\Service\OutboundUrlGuard;
 use OCA\OpenIdConnect\Service\UserLookupService;
 use OCA\OpenIdConnect\SessionVerifier;
 use OCP\AppFramework\Controller;
@@ -127,18 +128,30 @@ class LoginFlowController extends Controller {
 			'introspection_endpoint_auth_methods_supported', 'code_challenge_methods_supported',
 			'device_authorization_endpoint', 'pushed_authorization_request_endpoint',
 			'require_pushed_authorization_requests', 'mtls_endpoint_aliases', 'tls_client_certificate_bound_access_tokens',
+			// der Desktop-Client begrenzt damit den Parameter prompt
+			'prompt_values_supported', 'authorization_response_iss_parameter_supported',
+			'userinfo_encryption_alg_values_supported', 'userinfo_encryption_enc_values_supported',
+			'request_object_encryption_alg_values_supported', 'request_object_encryption_enc_values_supported',
+			'introspection_endpoint_auth_signing_alg_values_supported', 'revocation_endpoint_auth_signing_alg_values_supported',
+			'dpop_signing_alg_values_supported', 'backchannel_authentication_endpoint',
+			'backchannel_token_delivery_modes_supported', 'backchannel_authentication_request_signing_alg_values_supported',
+			'backchannel_user_code_parameter_supported', 'authorization_details_types_supported',
+			'signed_metadata',
 		];
 		return \array_intersect_key((array)$dokument, \array_flip($erlaubt));
 	}
 
 	/**
-	 * Routing-Cookie nur mit unbedenklichem Namen und festen Zusätzen: Name
+	 * Routing-Cookie nur mit unbedenklichem Namen und bekannten Zusätzen: Name
 	 * und Zusätze waren freie Formularfelder, ein Kunden-Admin konnte damit
-	 * Cookies wie oc_sessionPassphrase für die gemeinsame Domain setzen
-	 * (Audit 05.12.2026). Die Vorgabe (owncloud-selector, path=/;) gilt wie bisher.
+	 * Cookies wie oc_sessionPassphrase oder das Sitzungs-Cookie (oc<Instanz-ID>)
+	 * setzen, im SaaS auch für die gemeinsame Domain (Audit 05.12.2026). Die
+	 * Vorgabe (owncloud-selector, path=/;) gilt wie bisher; domain nur bei
+	 * selbst betriebenen Installationen ($domainErlaubt).
 	 */
-	public static function routingCookie(string $name, string $wert, string $zusaetze): ?string {
-		if (!\preg_match('/^[A-Za-z0-9_-]{1,64}$/', $name) || \stripos($name, 'oc') === 0) {
+	public static function routingCookie(string $name, string $wert, string $zusaetze, bool $domainErlaubt = false): ?string {
+		if (!\preg_match('/^[A-Za-z0-9_-]{1,64}$/', $name)
+			|| \preg_match('/^oc_/i', $name) || \preg_match('/^oc[a-z0-9]+$/i', $name)) {
 			return null;
 		}
 		$erlaubt = [];
@@ -158,6 +171,10 @@ class LoginFlowController extends Controller {
 				$erlaubt[] = 'samesite=' . \strtolower($inhalt);
 			} elseif (($schluessel === 'secure' || $schluessel === 'httponly') && $inhalt === null) {
 				$erlaubt[] = $schluessel;
+			} elseif ($schluessel === 'expires' && $inhalt !== null && \preg_match('/^[A-Za-z0-9 ,:-]{1,64}$/', $inhalt)) {
+				$erlaubt[] = 'expires=' . $inhalt;
+			} elseif ($schluessel === 'domain' && $domainErlaubt && $inhalt !== null && \preg_match('/^\.?[A-Za-z0-9.-]{1,253}$/', $inhalt)) {
+				$erlaubt[] = 'domain=' . $inhalt;
 			}
 		}
 		// Nur Zeichen kodieren, die in einem Cookie-Wert nicht stehen dürfen
@@ -285,7 +302,7 @@ class LoginFlowController extends Controller {
 				?? $openIdConfig['ocis-routing-poclicy-claim']
 				?? 'ocis.routing.policy';
 			if (\property_exists($userInfo, $attribute) && \is_scalar($userInfo->$attribute)) {
-				$cookie = self::routingCookie((string)$cookieName, (string)$userInfo->$attribute, (string)$cookieDirectives);
+				$cookie = self::routingCookie((string)$cookieName, (string)$userInfo->$attribute, (string)$cookieDirectives, !OutboundUrlGuard::saasBuild(\OC::$server->getConfig()));
 				if ($cookie !== null) {
 					$response->addHeader('Set-Cookie', $cookie);
 				} else {

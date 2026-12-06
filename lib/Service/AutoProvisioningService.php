@@ -25,6 +25,8 @@
 
 namespace OCA\OpenIdConnect\Service;
 
+use GuzzleHttp\Psr7\Uri;
+use GuzzleHttp\Psr7\UriResolver;
 use OC\User\LoginException;
 use OCA\OpenIdConnect\Client;
 use OCP\Http\Client\IClientService;
@@ -158,14 +160,42 @@ class AutoProvisioningService {
 	 */
 	protected function downloadPicture(string $pictureUrl): string {
 		// Kurz und begrenzt: Die Adresse kommt aus einem Claim. Im SaaS-Betrieb
-		// nur öffentliche https-Ziele (wie alle Anfragen an den Anbieter).
+		// nur öffentliche Ziele (wie alle Anfragen an den Anbieter); Umleitungen
+		// (Gravatar, Standardbilder) werden dort Station für Station geprüft.
 		$this->urlGuard ??= new OutboundUrlGuard(\OC::$server->getConfig());
-		$optionen = ['timeout' => 10, 'connect_timeout' => 5] + $this->urlGuard->requestOptions($pictureUrl);
-		$bild = (string)$this->clientService->newClient()->get($pictureUrl, $optionen)->getBody();
-		if (\strlen($bild) > 5 * 1024 * 1024) {
+		$client = $this->clientService->newClient();
+		$url = $pictureUrl;
+		for ($station = 0; ; $station++) {
+			$pruefung = $this->urlGuard->requestOptions($url);
+			$antwort = $client->get($url, ['timeout' => 10, 'connect_timeout' => 5, 'stream' => true] + $pruefung);
+			$location = $pruefung !== [] && $station < 5 && \in_array($antwort->getStatusCode(), [301, 302, 303, 307, 308], true)
+				? $antwort->getHeader('Location') : '';
+			if ($location === '') {
+				break;
+			}
+			self::closeBody($antwort->getBody());
+			$url = (string)UriResolver::resolve(new Uri($url), new Uri($location));
+		}
+		// Höchstens 5 MB lesen, nicht erst alles in den Speicher
+		$body = $antwort->getBody();
+		if (\is_resource($body)) {
+			$bild = (string)\stream_get_contents($body, self::MAX_PICTURE_BYTES + 1);
+			self::closeBody($body);
+		} else {
+			$bild = (string)$body;
+		}
+		if (\strlen($bild) > self::MAX_PICTURE_BYTES) {
 			throw new \RuntimeException('Profile picture is larger than 5 MB');
 		}
 		return $bild;
+	}
+
+	private const MAX_PICTURE_BYTES = 5 * 1024 * 1024;
+
+	private static function closeBody($body): void {
+		if (\is_resource($body)) {
+			\fclose($body);
+		}
 	}
 
 	private function generateUserId(): string {

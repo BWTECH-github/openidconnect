@@ -135,7 +135,7 @@
 
 		<fieldset>
 			<legend><?php p($l->t('Groups from the provider')); ?></legend>
-			<p class="openidconnect-hint" id="openidconnect-group-sync-hint"><?php p($l->t('On every web login the listed groups follow the values of the claim: with a matching value the account joins the group, without it the account leaves it. Desktop and mobile clients and token renewals adjust the groups as well when their token carries the claim. Other groups stay as they are. Use values only administrators of the provider can assign, e.g. app roles of Microsoft Entra ID (claim "roles") - never group names that users can choose themselves.')); ?></p>
+			<p class="openidconnect-hint" id="openidconnect-group-sync-hint"><?php p($l->t('On every web login and token renewal the listed groups follow the values of the claim: with a matching value the account joins the group, without it the account leaves it. Other groups stay as they are. Use values only administrators of the provider can assign, e.g. app roles of Microsoft Entra ID (claim "roles") - never group names that users can choose themselves.')); ?></p>
 			<p>
 				<label for="openidconnect-group-sync-claim"><?php p($l->t('Claim with roles or groups')); ?></label>
 				<input type="text" id="openidconnect-group-sync-claim" name="group-sync-claim" placeholder="roles" aria-describedby="openidconnect-group-sync-hint" />
