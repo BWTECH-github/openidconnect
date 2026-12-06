@@ -25,6 +25,7 @@ namespace OCA\OpenIdConnect\Service;
 use OC\HintException;
 use OC\User\LoginException;
 use OCA\OpenIdConnect\Client;
+use OCP\IConfig;
 use OCP\IGroupManager;
 use OCP\IUser;
 use OCP\IUserManager;
@@ -35,8 +36,12 @@ class UserLookupService {
 		private readonly Client $client,
 		private readonly AutoProvisioningService $autoProvisioningService,
 		private ?IGroupManager $groupManager = null,
+		private ?IConfig $config = null,
 	) {
 	}
+
+	/** Benutzerwert mit der Identität beim Anbieter (siehe assertEmailMayIdentify) */
+	public const SUBJECT_KEY = 'admin-subject';
 
 	/**
 	 * @throws LoginException
@@ -65,7 +70,7 @@ class UserLookupService {
 				throw new LoginException("{$userInfo->$attribute} is not unique.");
 			}
 			$this->validUser($user[0]);
-			$this->assertEmailMayIdentify($user[0], $userInfo, $openIdConfig, true);
+			$this->assertEmailMayIdentify($user[0], $userInfo, $openIdConfig, \strcasecmp($attribute, 'email') === 0);
 			return $user[0];
 		}
 		$user = $this->userManager->get($userInfo->$attribute);
@@ -82,27 +87,61 @@ class UserLookupService {
 
 	/**
 	 * Modified by BW-Tech GmbH on 2026-12-06: an e-mail address the provider
-	 * itself marks as unverified (email_verified=false) does not lead to an
-	 * administrator account. With Keycloak's defaults a user can enter any
-	 * address in the account console and would sign in as the administrator
-	 * who has it. Other accounts work as before: Keycloak with LDAP federation
-	 * and without "Trust Email" marks every address as unverified. Providers
-	 * without the claim (Entra ID) are not affected; 'allow-unverified-email'
-	 * => true restores the old behaviour for administrators as well.
+	 * itself marks as unverified (email_verified=false) only identifies an
+	 * administrator or group administrator account together with the same
+	 * identity at the provider ("sub") as before. With Keycloak's defaults a
+	 * user can enter any address in the account console and would otherwise
+	 * sign in as the administrator who has it.
+	 *
+	 * Nothing changes for working setups: the first such login binds the
+	 * account to its "sub" (Keycloak with LDAP federation and without "Trust
+	 * Email" marks every address as unverified, its administrators keep
+	 * signing in). A different provider URL binds anew. Other accounts,
+	 * verified addresses and providers without the claim (Entra ID) are not
+	 * affected. 'allow-unverified-email' => true switches the check off; a
+	 * binding is reset with
+	 * occ user:setting <uid> openidconnect admin-subject --delete
 	 *
 	 * @throws LoginException
 	 */
 	private function assertEmailMayIdentify(IUser $user, $userInfo, array $openIdConfig, bool $byEmail): void {
-		if (!$byEmail || !empty($openIdConfig['allow-unverified-email']) || !\property_exists($userInfo, 'email_verified')) {
+		if (!$byEmail || !empty($openIdConfig['allow-unverified-email']) || !self::unverified($userInfo)) {
 			return;
 		}
-		if ($userInfo->email_verified !== false && $userInfo->email_verified !== 'false') {
+		$subject = isset($userInfo->sub) && \is_scalar($userInfo->sub) ? (string)$userInfo->sub : '';
+		if ($subject === '' || !$this->privileged($user)) {
 			return;
 		}
+		$this->config ??= \OC::$server->getConfig();
+		$anbieter = (string)$this->client->getProviderURL();
+		$gebunden = \json_decode((string)$this->config->getUserValue($user->getUID(), 'openidconnect', self::SUBJECT_KEY, ''), true);
+		if (\is_array($gebunden) && ($gebunden['provider'] ?? null) === $anbieter && \is_string($gebunden['sub'] ?? null)) {
+			if (\hash_equals($gebunden['sub'], $subject)) {
+				return;
+			}
+			throw new LoginException('The administrator account is bound to another identity of the provider (e-mail address not verified, email_verified=false).');
+		}
+		$this->config->setUserValue($user->getUID(), 'openidconnect', self::SUBJECT_KEY, (string)\json_encode(['provider' => $anbieter, 'sub' => $subject]));
+	}
+
+	/**
+	 * email_verified ausdrücklich verneint (false, "false", 0, "0")
+	 */
+	private static function unverified($userInfo): bool {
+		if (!\is_object($userInfo) || !\property_exists($userInfo, 'email_verified')) {
+			return false;
+		}
+		$wert = $userInfo->email_verified;
+		return $wert === false || $wert === 0 || (\is_string($wert) && \in_array(\strtolower(\trim($wert)), ['false', '0'], true));
+	}
+
+	private function privileged(IUser $user): bool {
 		$this->groupManager ??= \OC::$server->getGroupManager();
 		if ($this->groupManager->isAdmin($user->getUID())) {
-			throw new LoginException('E-mail address of an administrator is not verified by the provider.');
+			return true;
 		}
+		// Gruppenadministratoren (nur der Manager des Kerns kennt getSubAdmin())
+		return \method_exists($this->groupManager, 'getSubAdmin') && $this->groupManager->getSubAdmin()->isSubAdmin($user);
 	}
 
 	private function validUser(IUser $user): void {

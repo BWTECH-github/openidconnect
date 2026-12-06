@@ -65,6 +65,13 @@ class Client extends OpenIDConnectClient {
 
 	/** So lange gilt ein geholtes Discovery-Dokument (Sekunden). */
 	private const DISCOVERY_TTL = 300;
+	/** So lange gilt ein gescheiterter Abruf im SaaS-Betrieb (Sekunden). */
+	private const DISCOVERY_FAILURE_TTL = 60;
+	/** Größere Discovery-Dokumente werden nicht zwischengespeichert. */
+	private const DISCOVERY_MAX_CACHE_BYTES = 65536;
+
+	/** @var object|null JWKS des Anbieters, je Anfrage einmal geholt (verifyJWKHeader) */
+	private ?object $jwksForHeader = null;
 
 	/**
 	 * @throws \JsonException
@@ -148,7 +155,22 @@ class Client extends OpenIDConnectClient {
 			$cache = $this->discoveryCache();
 			$schluessel = \hash('sha256', $well_known_config_url);
 			$gemerkt = $cache !== null ? $cache->get($schluessel) : null;
-			$body = \is_string($gemerkt) ? $gemerkt : $this->fetchURL($well_known_config_url);
+			// Im SaaS-Betrieb merkt sich ein Fehlschlag eine Minute: Sonst hielte
+			// jede anonyme Anfrage an /config wieder einen PHP-Prozess bis zum
+			// Timeout fest, solange die eingetragene Adresse nicht antwortet.
+			$fehlerSchluessel = 'fail:' . $schluessel;
+			$sperren = $cache !== null && $this->urlGuard->enforced();
+			if (!\is_string($gemerkt) && $sperren && $cache->get($fehlerSchluessel) !== null) {
+				throw new ProviderRequestException();
+			}
+			try {
+				$body = \is_string($gemerkt) ? $gemerkt : $this->fetchURL($well_known_config_url);
+			} catch (ProviderRequestException $ex) {
+				if ($sperren) {
+					$cache->set($fehlerSchluessel, 1, self::DISCOVERY_FAILURE_TTL);
+				}
+				throw $ex;
+			}
 			try {
 				$document = \json_decode((string)$body, false, 512, JSON_THROW_ON_ERROR);
 			} catch (\JsonException) {
@@ -162,9 +184,13 @@ class Client extends OpenIDConnectClient {
 					"OpenID Connect provider returned no usable discovery document (no JSON object): $well_known_config_url",
 					['app' => 'OpenID']
 				);
+				if ($sperren) {
+					$cache->set($fehlerSchluessel, 1, self::DISCOVERY_FAILURE_TTL);
+				}
 				throw new ProviderRequestException();
 			}
-			if ($cache !== null && !\is_string($gemerkt)) {
+			// Nur Dokumente üblicher Größe in den gemeinsamen Cache
+			if ($cache !== null && !\is_string($gemerkt) && \strlen((string)$body) <= self::DISCOVERY_MAX_CACHE_BYTES) {
 				$cache->set($schluessel, (string)$body, self::DISCOVERY_TTL);
 			}
 			$this->wellKnownConfig = $document;
@@ -185,7 +211,10 @@ class Client extends OpenIDConnectClient {
 
 	#[\Override]
 	public function getAccessTokenPayload(): ?object {
-		if ($this->accessToken === '') {
+		// Ohne gesetztes Token (etwa bei einem Treffer im Token-Cache) nichts
+		// dekodieren: explode() auf null meldet sonst bei jeder Anfrage einen
+		// Fehler im Protokoll.
+		if (!\is_string($this->accessToken) || $this->accessToken === '') {
 			return null;
 		}
 		$parts = explode('.', $this->accessToken);
@@ -699,28 +728,42 @@ class Client extends OpenIDConnectClient {
 			}
 		}
 
-		$params = [
+		$basis = [
 			'headers' => $parsedHeaders,
 			// Grenze der Bibliothek (CURLOPT_TIMEOUT, Vorgabe 60 s). Ohne sie hängt
 			// jede Anfrage an einem Anbieter, der Pakete verwirft, bis zum
 			// Verbindungs-Timeout des Systems und hält so lange einen PHP-Prozess.
 			'timeout' => $this->getTimeout(),
-		] + $zielOptionen;
+		];
+		if ($zielOptionen !== []) {
+			// SaaS: Verbindungsaufbau höchstens 5 Sekunden
+			$basis['connect_timeout'] = \min(5, (int)$this->getTimeout() ?: 5);
+		}
+		$params = $basis + $zielOptionen;
 
 		try {
 			$client = $this->clientService->newClient();
 			if ($post_body === null) {
 				$response = $client->get($url, $params);
 				// Im SaaS-Betrieb folgt der Kern-Client keiner Umleitung von selbst:
-				// Jede Station wird wie die erste geprüft und an ihre Adresse
-				// gebunden, wie bisher bis zu fünf.
+				// Jede Station wird wie die erste geprüft und an ihre Adressen
+				// gebunden, wie bisher bis zu fünf. Auf einen anderen Host gehen
+				// Authorization und Cookie nicht mit (wie bei Guzzle).
 				for ($station = 0; $zielOptionen !== [] && $station < 5 && \in_array($response->getStatusCode(), [301, 302, 303, 307, 308], true); $station++) {
 					$location = $response->getHeader('Location');
 					if ($location === '') {
 						break;
 					}
-					$url = (string)UriResolver::resolve(new Uri((string)$url), new Uri($location));
-					$params = \array_merge($params, $this->urlGuard->requestOptions($url));
+					$ziel = (string)UriResolver::resolve(new Uri((string)$url), new Uri($location));
+					if (\strcasecmp((string)\parse_url($ziel, PHP_URL_HOST), (string)\parse_url((string)$url, PHP_URL_HOST)) !== 0) {
+						$basis['headers'] = \array_filter(
+							$basis['headers'],
+							static fn ($name): bool => \strcasecmp((string)$name, 'Authorization') !== 0 && \strcasecmp((string)$name, 'Cookie') !== 0,
+							ARRAY_FILTER_USE_KEY
+						);
+					}
+					$url = $ziel;
+					$params = $basis + $this->urlGuard->requestOptions($url);
 					$response = $client->get($url, $params);
 				}
 				return $this->processResponseAndGetBody($response);
@@ -786,19 +829,61 @@ class Client extends OpenIDConnectClient {
 		if (!isset($openIdConfig['jwt-self-signed-jwk-header-supported']) || !$openIdConfig['jwt-self-signed-jwk-header-supported']) {
 			throw new OpenIDConnectClientException('Self signed JWK header is not valid');
 		}
-		// Bis 3.1.0 galt jeder Schlüssel aus dem Token-Kopf: Ein selbst erzeugtes
+		// Bis 2.4.9 galt jeder Schlüssel aus dem Token-Kopf: Ein selbst erzeugtes
 		// Token mit eigenem Schlüssel und der öffentlichen client-id meldete über
 		// Bearer als beliebiges Konto an (Audit 05.12.2026). Jetzt zählt der Kopf
 		// nur, wenn er einen Schlüssel aus den JWKS des Anbieters trägt.
-		$jwksUri = $this->getProviderConfigValue('jwks_uri');
-		$jwks = \json_decode((string)$this->fetchURL($jwksUri), false);
-		foreach ((\is_object($jwks) && \is_array($jwks->keys ?? null)) ? $jwks->keys : [] as $schluessel) {
-			if (\is_object($jwk) && \is_object($schluessel) && isset($schluessel->n, $schluessel->e, $jwk->n, $jwk->e)
-				&& \hash_equals((string)$schluessel->n, (string)$jwk->n) && \hash_equals((string)$schluessel->e, (string)$jwk->e)) {
+		if ($this->jwksForHeader === null) {
+			$jwks = \json_decode((string)$this->fetchURL($this->getProviderConfigValue('jwks_uri')), false);
+			$this->jwksForHeader = \is_object($jwks) ? $jwks : (object)[];
+		}
+		$keys = \is_array($this->jwksForHeader->keys ?? null) ? $this->jwksForHeader->keys : [];
+		$n = \is_object($jwk) ? self::jwkNumber($jwk->n ?? null) : null;
+		$e = \is_object($jwk) ? self::jwkNumber($jwk->e ?? null) : null;
+		foreach ($keys as $schluessel) {
+			if ($n === null || $e === null || !\is_object($schluessel)) {
+				continue;
+			}
+			$sn = self::jwkNumber($schluessel->n ?? null);
+			$se = self::jwkNumber($schluessel->e ?? null);
+			if ($sn !== null && $se !== null && \hash_equals($sn, $n) && \hash_equals($se, $e)) {
 				return;
 			}
 		}
 		throw new OpenIDConnectClientException('Self signed JWK header does not match a key of the provider');
+	}
+
+	/**
+	 * Zahl aus einem JWK (base64url, RFC 7518 §6.3.1) als Bytes ohne führende
+	 * Nullen, damit unterschiedliche Schreibweisen desselben Schlüssels gleich
+	 * sind; null, wenn sie fehlt oder nicht dekodierbar ist.
+	 */
+	private static function jwkNumber($wert): ?string {
+		if (!\is_string($wert) || $wert === '') {
+			return null;
+		}
+		$bytes = \base64_decode(\strtr($wert, '-_', '+/'), true);
+		if ($bytes === false || $bytes === '') {
+			return null;
+		}
+		return \ltrim($bytes, "\0");
+	}
+
+	/**
+	 * HMAC-signierte Token (HS256/384/512) prüft die Bibliothek mit dem
+	 * client-secret. Ist keins gesetzt (öffentlicher Client), wäre das ein
+	 * leerer Schlüssel - jeder könnte so ein Token erzeugen.
+	 *
+	 * @throws OpenIDConnectClientException
+	 */
+	#[\Override]
+	public function verifyJWTSignature(string $jwt): bool {
+		$kopf = \json_decode((string)\base64_decode(\strtr(\explode('.', $jwt)[0], '-_', '+/')), false);
+		if (\is_object($kopf) && isset($kopf->alg) && \is_string($kopf->alg)
+			&& \stripos($kopf->alg, 'HS') === 0 && (string)$this->getClientSecret() === '') {
+			throw new OpenIDConnectClientException('HMAC-signed token cannot be verified without a client secret.');
+		}
+		return parent::verifyJWTSignature($jwt);
 	}
 
 	/**

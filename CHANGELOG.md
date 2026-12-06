@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 ### Changed
 
 - Verwaltung: Geheimnisse (Client-Secret, Introspection-Secret) stehen nicht im Formular. Ein leeres Feld behält das gespeicherte Geheimnis.
+- Neue Einstellung `openid-connect.outbound-allow` in der config.php für Anbieter im eigenen Netz (siehe README).
 - Die Option „TLS-Zertifikatsprüfung abschalten“ ist entfernt; sie hatte keine Wirkung.
 
 ## [2.4.9] - 2026-12-02

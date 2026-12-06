@@ -89,7 +89,7 @@ class SettingsController extends Controller {
 	private const SECRET_KEYS = ['client-secret', 'token-introspection-endpoint-client-secret'];
 
 	/**
-	 * Geheimnisse für die Anzeige ersetzen. Bis 3.1.0 gingen client-secret und
+	 * Geheimnisse für die Anzeige ersetzen. Bis 2.4.9 gingen client-secret und
 	 * Introspection-Secret im Klartext an die Seite - auch aus einer config.php,
 	 * die im SaaS der Betrieb vorgibt (Audit 05.12.2026).
 	 */

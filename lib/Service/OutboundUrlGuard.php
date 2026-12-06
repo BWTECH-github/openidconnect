@@ -32,21 +32,41 @@ use OCP\IConfig;
  * Webknoten und gab JSON-Antworten zurück (Audit 05.12.2026). Im SaaS-Build
  * (lib/private/Saas vorhanden, 'bwtech.saas.enabled' nicht false) gilt daher:
  * http oder https, der Name muss ausschließlich auf öffentliche Adressen
- * zeigen, die Verbindung geht an genau die geprüfte Adresse (kein zweites
+ * zeigen, die Verbindung geht nur an die geprüften Adressen (kein zweites
  * DNS). Umleitungen folgt Client::fetchURL() selbst, jede Station wird
- * genauso geprüft. Selbst betriebene Installationen erreichen ihren Anbieter
- * weiter auch im eigenen Netz; mit 'openid-connect.restrict-outbound'
- * (true/false) in der config.php lässt sich das in beide Richtungen festlegen.
+ * genauso geprüft.
+ *
+ * Selbst betriebene Installationen erreichen ihren Anbieter weiter auch im
+ * eigenen Netz. In der config.php:
+ * - 'openid-connect.restrict-outbound' => true|false legt die Prüfung in
+ *   beide Richtungen fest;
+ * - 'openid-connect.outbound-allow' => ['idp.intern.example', '10.20.0.0/16']
+ *   erlaubt einzelne Hosts oder Netze trotz Prüfung (Anbieter im eigenen
+ *   Rechenzentrum oder per VPN).
  */
 class OutboundUrlGuard {
 	public const SYSTEM_KEY = 'openid-connect.restrict-outbound';
+	public const ALLOW_KEY = 'openid-connect.outbound-allow';
 
-	/** Bereiche, die FILTER_FLAG_NO_PRIV_RANGE/NO_RES_RANGE nicht kennen */
+	/** IPv4-Bereiche, die FILTER_FLAG_GLOBAL_RANGE durchlässt */
 	private const GESPERRT_V4 = [
 		['100.64.0.0', 10],
-		['192.0.0.0', 24],
 		['198.18.0.0', 15],
 		['224.0.0.0', 4],
+	];
+
+	/**
+	 * IPv6-Präfixe, die FILTER_FLAG_GLOBAL_RANGE als global durchlässt, die
+	 * aber auf IPv4 oder intern zeigen können: IPv4-kompatibel (::/96, etwa
+	 * ::7f00:1), NAT64, 6to4, site-local, Multicast.
+	 */
+	private const GESPERRT_V6 = [
+		['::', 96],
+		['64:ff9b::', 96],
+		['64:ff9b:1::', 48],
+		['2002::', 16],
+		['fec0::', 10],
+		['ff00::', 8],
 	];
 
 	/** @var (callable(string): list<string>)|null Namensauflösung, in Tests ersetzbar */
@@ -59,20 +79,37 @@ class OutboundUrlGuard {
 		$this->aufloeser = $aufloeser;
 	}
 
+	/**
+	 * SaaS-Build von owncloud.online: nur dort gibt es lib/private/Saas.
+	 */
+	public static function saasBuild(IConfig $config): bool {
+		return \class_exists('OC\Saas\OperatorSettingsPolicy')
+			&& $config->getSystemValue('bwtech.saas.enabled', true) === true;
+	}
+
 	public function enforced(): bool {
 		$wert = $this->config->getSystemValue(self::SYSTEM_KEY, null);
 		if (\is_bool($wert)) {
 			return $wert;
 		}
-		return \class_exists('OC\Saas\OperatorSettingsPolicy')
-			&& $this->config->getSystemValue('bwtech.saas.enabled', true) === true;
+		// occ config:system:set ohne --type boolean speichert eine Zeichenkette
+		if (\is_string($wert) || \is_int($wert)) {
+			$text = \strtolower(\trim((string)$wert));
+			if (\in_array($text, ['1', 'true', 'yes', 'on'], true)) {
+				return true;
+			}
+			if (\in_array($text, ['0', 'false', 'no', 'off'], true)) {
+				return false;
+			}
+		}
+		return self::saasBuild($this->config);
 	}
 
 	/**
 	 * Prüft ein Ziel und liefert die Optionen für den HTTP-Client des Kerns:
 	 * ohne Durchsetzung leer, sonst ohne automatische Umleitungen und an die
-	 * geprüfte Adresse gebunden (CURLOPT_RESOLVE), damit ein zweites DNS keine
-	 * andere liefert.
+	 * geprüften Adressen gebunden (CURLOPT_RESOLVE), damit ein zweites DNS
+	 * keine andere liefert.
 	 *
 	 * @return array<string, mixed>
 	 * @throws ProviderRequestException
@@ -83,66 +120,180 @@ class OutboundUrlGuard {
 		}
 		$teile = \parse_url($url);
 		$schema = \strtolower((string)($teile['scheme'] ?? ''));
-		$host = \trim((string)($teile['host'] ?? ''), '[]');
+		$roh = \trim((string)($teile['host'] ?? ''), '[]');
+		// Der Eintrag für CURLOPT_RESOLVE muss den Host so nennen wie die Adresse
+		$schlusspunkt = \str_ends_with($roh, '.') ? '.' : '';
+		$host = \rtrim($roh, '.');
 		if (!\in_array($schema, ['https', 'http'], true) || $host === '' || isset($teile['user']) || isset($teile['pass'])) {
-			throw new ProviderRequestException(new \RuntimeException('Only http(s) URLs of public hosts are allowed for the OpenID Connect provider.'));
+			throw self::refused('only http(s) URLs of public hosts are allowed', $host);
 		}
 		$port = (int)($teile['port'] ?? ($schema === 'https' ? 443 : 80));
-		$adressen = \filter_var($host, FILTER_VALIDATE_IP) !== false ? [$host] : $this->aufloesen($host);
-		if ($adressen === []) {
-			throw new ProviderRequestException(new \RuntimeException('The host of the OpenID Connect provider could not be resolved.'));
+		$optionen = ['allow_redirects' => false];
+
+		if (\filter_var($host, FILTER_VALIDATE_IP) !== false) {
+			// IP als Host: curl löst nichts auf, also nichts zu binden
+			if (!$this->allowed($host, [$host]) && !self::isPublic($host)) {
+				throw self::refused('the address is internal', $host);
+			}
+			return $optionen;
 		}
-		foreach ($adressen as $ip) {
-			if (!self::isPublic($ip)) {
-				throw new ProviderRequestException(new \RuntimeException('The OpenID Connect provider must not point to an internal address.'));
+		if (self::endsInNumber($host)) {
+			// 2130706433, 0177.0.0.1, 0x7f.1, 127.1: curl macht daraus eine IPv4
+			// und übergeht CURLOPT_RESOLVE
+			throw self::refused('numeric host names are not allowed', $host);
+		}
+		$ascii = self::asciiHost($host);
+		if ($ascii === null) {
+			throw self::refused('the host name is invalid', $host);
+		}
+		$adressen = $this->aufloesen($ascii);
+		if ($adressen === []) {
+			throw self::refused('the host could not be resolved', $host);
+		}
+		if (!$this->allowed($ascii, $adressen)) {
+			foreach ($adressen as $ip) {
+				if (!self::isPublic($ip)) {
+					throw self::refused('the host points to an internal address (' . $ip . ')', $host);
+				}
 			}
 		}
-		$eintrag = $host . ':' . $port . ':' . (\str_contains($adressen[0], ':') ? '[' . $adressen[0] . ']' : $adressen[0]);
-		return [
-			'allow_redirects' => false,
-			'curl' => [CURLOPT_RESOLVE => [$eintrag]],
-		];
+		$liste = \implode(',', \array_map(static fn (string $ip): string => \str_contains($ip, ':') ? '[' . $ip . ']' : $ip, $adressen));
+		$optionen['curl'] = [CURLOPT_RESOLVE => [$ascii . $schlusspunkt . ':' . $port . ':' . $liste]];
+		return $optionen;
 	}
 
 	public static function isPublic(string $ip): bool {
-		if (\filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+		if (\filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_GLOBAL_RANGE) === false) {
 			return false;
 		}
-		// IPv4 in IPv6 (::ffff:10.0.0.1) wie IPv4 prüfen
-		if (\preg_match('/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i', $ip, $m)) {
-			return self::isPublic($m[1]);
+		$binaer = @\inet_pton($ip);
+		if ($binaer === false) {
+			return false;
 		}
-		if (\filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
-			$zahl = \ip2long($ip);
-			foreach (self::GESPERRT_V4 as [$netz, $laenge]) {
-				$maske = -1 << (32 - $laenge);
-				if (($zahl & $maske) === (\ip2long($netz) & $maske)) {
-					return false;
-				}
+		$liste = \strlen($binaer) === 4 ? self::GESPERRT_V4 : self::GESPERRT_V6;
+		foreach ($liste as [$netz, $laenge]) {
+			if (self::inNetz($binaer, (string)\inet_pton($netz), $laenge)) {
+				return false;
 			}
 		}
 		return true;
 	}
 
 	/**
+	 * Vom Betreiber erlaubt: Host ausdrücklich genannt oder jede Adresse in
+	 * einem genannten Netz.
+	 *
+	 * @param list<string> $adressen
+	 */
+	private function allowed(string $host, array $adressen): bool {
+		$liste = $this->config->getSystemValue(self::ALLOW_KEY, []);
+		if (\is_string($liste)) {
+			$liste = \preg_split('/[\s,]+/', $liste) ?: [];
+		}
+		if (!\is_array($liste) || $liste === []) {
+			return false;
+		}
+		$netze = [];
+		foreach ($liste as $eintrag) {
+			$eintrag = \strtolower(\trim((string)$eintrag));
+			if ($eintrag === '') {
+				continue;
+			}
+			if (\str_contains($eintrag, '/')) {
+				$netze[] = $eintrag;
+			} elseif (\rtrim($eintrag, '.') === \strtolower($host)) {
+				return true;
+			}
+		}
+		if ($netze === []) {
+			return false;
+		}
+		foreach ($adressen as $ip) {
+			$binaer = @\inet_pton($ip);
+			$drin = false;
+			foreach ($netze as $netz) {
+				[$basis, $laenge] = \explode('/', $netz, 2);
+				$basisBinaer = @\inet_pton($basis);
+				if ($binaer !== false && $basisBinaer !== false && \strlen($binaer) === \strlen($basisBinaer)
+					&& \ctype_digit($laenge) && self::inNetz($binaer, $basisBinaer, (int)$laenge)) {
+					$drin = true;
+					break;
+				}
+			}
+			if (!$drin) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static function inNetz(string $ip, string $netz, int $laenge): bool {
+		if (\strlen($ip) !== \strlen($netz) || $laenge < 0 || $laenge > 8 * \strlen($ip)) {
+			return false;
+		}
+		$bytes = \intdiv($laenge, 8);
+		if (\substr($ip, 0, $bytes) !== \substr($netz, 0, $bytes)) {
+			return false;
+		}
+		$rest = $laenge % 8;
+		if ($rest === 0) {
+			return true;
+		}
+		$maske = (0xff << (8 - $rest)) & 0xff;
+		return (\ord($ip[$bytes]) & $maske) === (\ord($netz[$bytes]) & $maske);
+	}
+
+	/**
+	 * WHATWG-URL-Regel „ends in a number“: Das letzte Label ist eine Zahl
+	 * (dezimal, oktal oder 0x-hex) - dann ist der Host für curl eine IPv4.
+	 */
+	private static function endsInNumber(string $host): bool {
+		$labels = \explode('.', $host);
+		$letztes = \strtolower((string)\end($labels));
+		return $letztes !== '' && (\ctype_digit($letztes) || (bool)\preg_match('/^0x[0-9a-f]*$/', $letztes));
+	}
+
+	/**
+	 * Internationalisierte Namen wie libcurl in Punycode wandeln; ohne die
+	 * Erweiterung intl bleibt nur ASCII.
+	 */
+	private static function asciiHost(string $host): ?string {
+		if (\preg_match('/^[A-Za-z0-9.-]+$/', $host)) {
+			return \strtolower($host);
+		}
+		if (!\function_exists('idn_to_ascii')) {
+			return null;
+		}
+		$ascii = \idn_to_ascii($host, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46);
+		return \is_string($ascii) && \preg_match('/^[A-Za-z0-9.-]+$/', $ascii) ? \strtolower($ascii) : null;
+	}
+
+	/**
+	 * IPv4 über den Resolver des Systems (beachtet /etc/hosts), IPv6 aus dem
+	 * DNS.
+	 *
 	 * @return list<string>
 	 */
 	private function aufloesen(string $host): array {
 		if ($this->aufloeser !== null) {
-			return ($this->aufloeser)($host);
+			return \array_values(\array_unique(($this->aufloeser)($host)));
 		}
 		$adressen = [];
-		foreach (@\dns_get_record($host, DNS_A | DNS_AAAA) ?: [] as $eintrag) {
+		$v4 = @\gethostbynamel($host);
+		if (\is_array($v4)) {
+			$adressen = $v4;
+		}
+		foreach (@\dns_get_record($host, $adressen === [] ? DNS_A | DNS_AAAA : DNS_AAAA) ?: [] as $eintrag) {
 			if (isset($eintrag['ip'])) {
 				$adressen[] = (string)$eintrag['ip'];
 			} elseif (isset($eintrag['ipv6'])) {
 				$adressen[] = (string)$eintrag['ipv6'];
 			}
 		}
-		if ($adressen === []) {
-			$v4 = @\gethostbynamel($host);
-			$adressen = \is_array($v4) ? $v4 : [];
-		}
 		return \array_values(\array_unique($adressen));
+	}
+
+	private static function refused(string $grund, string $host): ProviderRequestException {
+		return new ProviderRequestException(new \RuntimeException('Request to the OpenID Connect provider host "' . $host . '" refused: ' . $grund . '.'));
 	}
 }

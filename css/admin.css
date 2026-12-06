@@ -69,6 +69,14 @@
 	font-weight: 700;
 }
 
+/* Hinweis unter einem Feld (z. B. „Leer lassen, um das gespeicherte Geheimnis zu behalten.“) */
+#openidconnect-admin .openidconnect-hint {
+	display: block;
+	margin-top: 4px;
+	color: #555;
+	font-size: 90%;
+}
+
 /*
  * Validitaetszustand wird nicht nur ueber die Farbe (rot/gruen),
  * sondern zusaetzlich ueber Breite/Stil der linken Rahmenkante
