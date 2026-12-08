@@ -77,6 +77,32 @@ class SettingsControllerTest extends TestCase {
 		self::assertArrayNotHasKey('group-sync', $saved);
 	}
 
+	public function testGroupMappingShownByThePageIsSavedUnchanged(): void {
+		// Gruppenname mit „=“ und ein Wert, der selbst „=“ enthält (DN)
+		$map = ['Schueler5a' => 'Klasse=5a', 'CN=Lehrer,OU=Schule,DC=example' => 'Lehrkräfte'];
+		$system = [
+			'provider-url' => 'https://idp.example.test',
+			'client-id' => 'owncloud',
+			'client-secret' => 'secret',
+			'group-sync' => ['claim' => 'roles', 'map' => $map],
+		];
+		$groupManager = $this->createMock(IGroupManager::class);
+		$groupManager->method('groupExists')->willReturnCallback(static fn (string $id): bool => \in_array($id, ['Klasse=5a', 'Lehrkräfte'], true));
+		$anzeige = $this->createMock(IConfig::class);
+		$anzeige->method('getAppValue')->willReturn(null);
+		$anzeige->method('getSystemValue')->willReturn($system);
+		$angezeigt = (new SettingsController('openidconnect', $this->createMock(IRequest::class), $anzeige, null, $this->cacheFactory(true), $groupManager))
+			->getConfig()->getData()['config'];
+
+		$this->controller = new SettingsController('openidconnect', $this->request, $this->config, null, $this->cacheFactory(true), $groupManager);
+		$saved = $this->saveOverSystemConfig($system, [
+			'group-sync-claim' => $angezeigt['group-sync-claim'],
+			'group-sync-map' => $angezeigt['group-sync-map'],
+		]);
+
+		self::assertSame($map, $saved['group-sync']['map']);
+	}
+
 	private function cacheFactory(bool $available): ICacheFactory {
 		$factory = $this->createMock(ICacheFactory::class);
 		$factory->method('isAvailable')->willReturn($available);

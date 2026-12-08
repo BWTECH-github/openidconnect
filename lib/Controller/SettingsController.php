@@ -307,7 +307,11 @@ class SettingsController extends Controller {
 			if ($zeile === '' || \str_starts_with($zeile, '#')) {
 				continue;
 			}
-			$stelle = \strrpos($zeile, '=');
+			// Getrennt wird am letzten „ = “ - so schreibt mapToText() jede Zeile -,
+			// sonst am letzten „=“. So bleiben Werte wie DNs (CN=…,OU=…) und
+			// Gruppennamen mit „=“ beim erneuten Speichern erhalten.
+			$stelle = \strrpos($zeile, ' = ');
+			$stelle = $stelle === false ? \strrpos($zeile, '=') : $stelle + 1;
 			$wert = $stelle === false ? '' : \trim(\substr($zeile, 0, $stelle));
 			$gruppe = $stelle === false ? '' : \trim(\substr($zeile, $stelle + 1));
 			if ($wert === '' || $gruppe === '') {
