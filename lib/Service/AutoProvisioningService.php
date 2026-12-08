@@ -25,8 +25,10 @@
 
 namespace OCA\OpenIdConnect\Service;
 
+use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\UriResolver;
+use GuzzleHttp\Psr7\Utils;
 use OC\User\LoginException;
 use OCA\OpenIdConnect\Client;
 use OCP\Http\Client\IClientService;
@@ -160,43 +162,47 @@ class AutoProvisioningService {
 	 */
 	protected function downloadPicture(string $pictureUrl): string {
 		// Kurz und begrenzt: Die Adresse kommt aus einem Claim. Im SaaS-Betrieb
-		// nur öffentliche Ziele (wie alle Anfragen an den Anbieter); Umleitungen
-		// (Gravatar, Standardbilder) werden dort Station für Station geprüft.
+		// nur öffentliche Ziele (wie alle Anfragen an den Anbieter). Umleitungen
+		// (Gravatar, Standardbilder) folgt die Schleife selbst, wie Guzzle
+		// höchstens fünf: jede Station mit leerem Puffer (Guzzle schriebe alle
+		// Antworten in denselben) und im SaaS-Betrieb geprüft wie die erste.
 		$this->urlGuard ??= new OutboundUrlGuard(\OC::$server->getConfig());
 		$client = $this->clientService->newClient();
 		$url = $pictureUrl;
 		for ($station = 0; ; $station++) {
 			$pruefung = $this->urlGuard->requestOptions($url);
-			$antwort = $client->get($url, ['timeout' => 10, 'connect_timeout' => 5, 'stream' => true] + $pruefung);
-			$location = $pruefung !== [] && $station < 5 && \in_array($antwort->getStatusCode(), [301, 302, 303, 307, 308], true)
+			// Kein 'stream': Damit nähme Guzzle seinen Stream-Handler, der die
+			// curl-Optionen der Prüfung (CURLOPT_RESOLVE) übergeht - ein zweites DNS
+			// könnte dann doch ein internes Ziel liefern. Über 5 MB nimmt der Puffer
+			// nichts mehr an, curl bricht dann ab (Fehler 23).
+			$loaded = 0;
+			$buffer = Utils::streamFor('');
+			$sink = FnStream::decorate($buffer, [
+				'write' => static function (string $data) use ($buffer, &$loaded): int {
+					$loaded += \strlen($data);
+					return $loaded > self::MAX_PICTURE_BYTES ? 0 : $buffer->write($data);
+				},
+			]);
+			try {
+				$antwort = $client->get($url, ['timeout' => 10, 'connect_timeout' => 5, 'allow_redirects' => false, 'sink' => $sink] + $pruefung);
+			} finally {
+				// Der Fehler von curl hängt dann als previous an; ein Handler ohne
+				// curl hätte den Puffer nur still gekürzt.
+				if ($loaded > self::MAX_PICTURE_BYTES) {
+					throw new \RuntimeException('Profile picture is larger than 5 MB');
+				}
+			}
+			$location = $station < 5 && \in_array($antwort->getStatusCode(), [301, 302, 303, 307, 308], true)
 				? $antwort->getHeader('Location') : '';
 			if ($location === '') {
 				break;
 			}
-			self::closeBody($antwort->getBody());
 			$url = (string)UriResolver::resolve(new Uri($url), new Uri($location));
 		}
-		// Höchstens 5 MB lesen, nicht erst alles in den Speicher
-		$body = $antwort->getBody();
-		if (\is_resource($body)) {
-			$bild = (string)\stream_get_contents($body, self::MAX_PICTURE_BYTES + 1);
-			self::closeBody($body);
-		} else {
-			$bild = (string)$body;
-		}
-		if (\strlen($bild) > self::MAX_PICTURE_BYTES) {
-			throw new \RuntimeException('Profile picture is larger than 5 MB');
-		}
-		return $bild;
+		return (string)$antwort->getBody();
 	}
 
 	private const MAX_PICTURE_BYTES = 5 * 1024 * 1024;
-
-	private static function closeBody($body): void {
-		if (\is_resource($body)) {
-			\fclose($body);
-		}
-	}
 
 	private function generateUserId(): string {
 		$random = $this->secureRandom->generate(

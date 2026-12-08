@@ -24,9 +24,12 @@
 
 namespace OCA\OpenIdConnect\Tests\Unit\Service;
 
+use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\Psr7\Request;
 use OC\User\LoginException;
 use OCA\OpenIdConnect\Client;
 use OCA\OpenIdConnect\Service\AutoProvisioningService;
+use OCA\OpenIdConnect\Service\OutboundUrlGuard;
 use OCP\Http\Client\IClient;
 use OCP\Http\Client\IClientService;
 use OCP\Http\Client\IResponse;
@@ -304,5 +307,131 @@ class AutoProvisioningServiceTest extends TestCase {
 			# 9. not updating if nothing changed
 			[false, false, false, false, true, true, 'alice@example.net', 'John', [ 'auto-provision' => ['enabled' => true, 'display-name-claim' => 'name', 'email-claim' => 'email', 'update' => ['enabled' => true]]], ['email' => 'alice@example.net', 'name' => 'John']]
 		];
+	}
+
+	// --- Profilbild aus dem Claim ----------------------------------------------------
+
+	/**
+	 * HTTP-Client wie der des Kerns: curl schreibt die Antwort in den Puffer aus
+	 * 'sink' und bricht ab (Fehler 23), sobald der Puffer weniger annimmt.
+	 * Mit 'stream' nähme Guzzle seinen Stream-Handler, der die curl-Optionen der
+	 * Prüfung (CURLOPT_RESOLVE) übergeht.
+	 *
+	 * @param list<array{0: int, 1: string, 2?: string}> $responses Status, Inhalt, Location
+	 * @param list<array<string, mixed>> $requests Adresse und Optionen jeder Anfrage
+	 * @param bool $curl false: wie ein Handler ohne curl, der still aufhört
+	 */
+	private function pictureServer(array $responses, array &$requests, bool $curl = true): void {
+		$client = $this->createMock(IClient::class);
+		$client->method('get')->willReturnCallback(function (string $url, array $options) use (&$responses, &$requests, $curl): IResponse {
+			self::assertEmpty($options['stream'] ?? null, 'stream geht am Stream-Handler vorbei an curl');
+			self::assertArrayHasKey('sink', $options);
+			$requests[] = ['url' => $url] + $options;
+			[$status, $body, $location] = \array_shift($responses) + [2 => ''];
+			foreach (\str_split($body, 1024 * 1024) as $chunk) {
+				if ($options['sink']->write($chunk) !== \strlen($chunk)) {
+					if (!$curl) {
+						break;
+					}
+					throw new RequestException('cURL error 23: Failure writing output to destination', new Request('GET', $url));
+				}
+			}
+			$options['sink']->rewind();
+			$response = $this->createMock(IResponse::class);
+			$response->method('getStatusCode')->willReturn($status);
+			$response->method('getHeader')->willReturnCallback(static fn (string $name): string => \strcasecmp($name, 'Location') === 0 ? $location : '');
+			$response->method('getBody')->willReturn($options['sink']->getContents());
+			return $response;
+		});
+		$this->clientService->method('newClient')->willReturn($client);
+	}
+
+	private function downloadPicture(AutoProvisioningService $service, string $url): string {
+		return (new \ReflectionMethod(AutoProvisioningService::class, 'downloadPicture'))->invoke($service, $url);
+	}
+
+	/**
+	 * Wie im SaaS-Betrieb: nur öffentliche Ziele, an die geprüften Adressen gebunden
+	 */
+	private function serviceWithOutboundCheck(): AutoProvisioningService {
+		$config = $this->createMock(\OCP\IConfig::class);
+		$config->method('getSystemValue')->willReturnCallback(static fn ($key, $default = '') => $key === OutboundUrlGuard::SYSTEM_KEY ? true : $default);
+		return new AutoProvisioningService(
+			$this->userManager,
+			$this->groupManager,
+			$this->avatarManager,
+			$this->clientService,
+			$this->createMock(ILogger::class),
+			$this->client,
+			$this->createMock(EventDispatcher::class),
+			$this->createMock(ISecureRandom::class),
+			new OutboundUrlGuard($config, static fn (string $host): array => $host === 'bilder.example.org' ? ['20.190.160.1'] : [])
+		);
+	}
+
+	public function testPictureIsLoadedFromTheCheckedAddress(): void {
+		$requests = [];
+		$this->pictureServer([[200, 'bild']], $requests);
+
+		$picture = $this->downloadPicture($this->serviceWithOutboundCheck(), 'https://bilder.example.org/a.png');
+
+		self::assertSame('bild', $picture);
+		self::assertSame(['bilder.example.org:443:20.190.160.1'], $requests[0]['curl'][CURLOPT_RESOLVE]);
+	}
+
+	public function testRedirectedPictureStartsWithAnEmptyBuffer(): void {
+		$requests = [];
+		$this->pictureServer([[302, 'Weitergeleitet', '/b.png'], [200, 'bild']], $requests);
+
+		$picture = $this->downloadPicture($this->serviceWithOutboundCheck(), 'https://bilder.example.org/a.png');
+
+		self::assertSame('bild', $picture);
+		self::assertSame('https://bilder.example.org/b.png', $requests[1]['url']);
+		self::assertSame(['bilder.example.org:443:20.190.160.1'], $requests[1]['curl'][CURLOPT_RESOLVE]);
+	}
+
+	public function testRedirectedPictureWithoutOutboundCheckStartsWithAnEmptyBuffer(): void {
+		// Folgte Guzzle selbst, schriebe es beide Antworten in denselben Puffer
+		$requests = [];
+		$this->pictureServer([[302, 'Weitergeleitet', 'https://cdn.example.org/b.png'], [200, 'bild']], $requests);
+
+		$picture = $this->downloadPicture($this->autoProvisioningService, 'https://bilder.example.org/a.png');
+
+		self::assertSame('bild', $picture);
+		self::assertFalse($requests[0]['allow_redirects']);
+		self::assertSame('https://cdn.example.org/b.png', $requests[1]['url']);
+	}
+
+	public function testPictureOfFiveMegabytesIsAccepted(): void {
+		$requests = [];
+		$this->pictureServer([[200, \str_repeat('x', 5 * 1024 * 1024)]], $requests);
+
+		$picture = $this->downloadPicture($this->autoProvisioningService, 'https://bilder.example.org/a.png');
+
+		self::assertSame(5 * 1024 * 1024, \strlen($picture));
+	}
+
+	public function testLargerPictureIsCutOffWhileLoading(): void {
+		$requests = [];
+		$this->pictureServer([[200, \str_repeat('x', 6 * 1024 * 1024)]], $requests);
+
+		try {
+			$this->downloadPicture($this->autoProvisioningService, 'https://bilder.example.org/gross.png');
+			self::fail('erwartet: Abbruch beim Laden');
+		} catch (\RuntimeException $e) {
+			self::assertSame('Profile picture is larger than 5 MB', $e->getMessage());
+			self::assertInstanceOf(RequestException::class, $e->getPrevious());
+		}
+		self::assertSame(5 * 1024 * 1024, $requests[0]['sink']->getSize());
+	}
+
+	public function testLargerPictureIsRefusedWhenTheBufferWasOnlyCut(): void {
+		$requests = [];
+		$this->pictureServer([[200, \str_repeat('x', 6 * 1024 * 1024)]], $requests, false);
+
+		$this->expectException(\RuntimeException::class);
+		$this->expectExceptionMessage('Profile picture is larger than 5 MB');
+
+		$this->downloadPicture($this->autoProvisioningService, 'https://bilder.example.org/gross.png');
 	}
 }

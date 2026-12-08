@@ -77,9 +77,16 @@ class SettingsControllerTest extends TestCase {
 		self::assertArrayNotHasKey('group-sync', $saved);
 	}
 
-	public function testGroupMappingShownByThePageIsSavedUnchanged(): void {
-		// Gruppenname mit „=“ und ein Wert, der selbst „=“ enthält (DN)
-		$map = ['Schueler5a' => 'Klasse=5a', 'CN=Lehrer,OU=Schule,DC=example' => 'Lehrkräfte'];
+	/**
+	 * Zeigt eine gespeicherte Zuordnung wie die Seite an und speichert, was dort
+	 * steht (auf Wunsch vorher geändert).
+	 *
+	 * @param array<string, string> $map
+	 * @param list<string> $groups vorhandene Gruppen
+	 * @param (callable(string): string)|null $edit Änderung im Textfeld
+	 * @return array das gespeicherte, dekodierte JSON
+	 */
+	private function saveShownGroupMapping(array $map, array $groups, ?callable $edit = null): array {
 		$system = [
 			'provider-url' => 'https://idp.example.test',
 			'client-id' => 'owncloud',
@@ -87,20 +94,62 @@ class SettingsControllerTest extends TestCase {
 			'group-sync' => ['claim' => 'roles', 'map' => $map],
 		];
 		$groupManager = $this->createMock(IGroupManager::class);
-		$groupManager->method('groupExists')->willReturnCallback(static fn (string $id): bool => \in_array($id, ['Klasse=5a', 'Lehrkräfte'], true));
-		$anzeige = $this->createMock(IConfig::class);
-		$anzeige->method('getAppValue')->willReturn(null);
-		$anzeige->method('getSystemValue')->willReturn($system);
-		$angezeigt = (new SettingsController('openidconnect', $this->createMock(IRequest::class), $anzeige, null, $this->cacheFactory(true), $groupManager))
+		$groupManager->method('groupExists')->willReturnCallback(static fn (string $id): bool => \in_array($id, $groups, true));
+		$displayConfig = $this->createMock(IConfig::class);
+		$displayConfig->method('getAppValue')->willReturn(null);
+		$displayConfig->method('getSystemValue')->willReturn($system);
+		$shown = (new SettingsController('openidconnect', $this->createMock(IRequest::class), $displayConfig, null, $this->cacheFactory(true), $groupManager))
 			->getConfig()->getData()['config'];
 
 		$this->controller = new SettingsController('openidconnect', $this->request, $this->config, null, $this->cacheFactory(true), $groupManager);
-		$saved = $this->saveOverSystemConfig($system, [
-			'group-sync-claim' => $angezeigt['group-sync-claim'],
-			'group-sync-map' => $angezeigt['group-sync-map'],
+		return $this->saveOverSystemConfig($system, [
+			'group-sync-claim' => $shown['group-sync-claim'],
+			'group-sync-map' => $edit === null ? $shown['group-sync-map'] : $edit($shown['group-sync-map']),
 		]);
+	}
+
+	public function testGroupMappingShownByThePageIsSavedUnchanged(): void {
+		// Gruppenname mit „=“ und ein Wert, der selbst „=“ enthält (DN)
+		$map = ['Schueler5a' => 'Klasse=5a', 'CN=Lehrer,OU=Schule,DC=example' => 'Lehrkräfte'];
+
+		$saved = $this->saveShownGroupMapping($map, ['Klasse=5a', 'Lehrkräfte']);
 
 		self::assertSame($map, $saved['group-sync']['map']);
+	}
+
+	public function testValueStartingWithHashSurvivesSaving(): void {
+		// nur über die config.php möglich; auf der Seite sieht die Zeile wie ein Kommentar aus
+		$map = ['#lehrkraft' => 'Lehrkräfte', 'Verwaltung' => 'Verwaltung'];
+
+		$saved = $this->saveShownGroupMapping($map, ['Lehrkräfte', 'Verwaltung']);
+
+		self::assertSame($map, $saved['group-sync']['map']);
+	}
+
+	public function testGroupNameWithSpacedEqualsSignSurvivesSaving(): void {
+		$map = ['Lehrkraft' => 'Team = Lehrkräfte'];
+
+		$saved = $this->saveShownGroupMapping($map, ['Team = Lehrkräfte', 'Lehrkräfte']);
+
+		self::assertSame($map, $saved['group-sync']['map']);
+	}
+
+	public function testSpacesAroundStoredValuesAreDroppedAsBefore(): void {
+		$saved = $this->saveShownGroupMapping([' Lehrkraft ' => ' Lehrkräfte '], ['Lehrkräfte']);
+
+		self::assertSame(['Lehrkraft' => 'Lehrkräfte'], $saved['group-sync']['map']);
+	}
+
+	public function testChangedLinesAreReadAgain(): void {
+		// Geänderte Zeilen gelten wie neu eingegeben: „#“ am Anfang ist dann ein Kommentar
+		$map = ['Lehrkraft' => 'Lehrkräfte', '#alt' => 'Verwaltung'];
+
+		$saved = $this->saveShownGroupMapping($map, ['Lehrkräfte', 'Verwaltung'], static fn (string $text): string => \strtr($text, [
+			'Lehrkraft = Lehrkräfte' => 'Lehrkraft = Verwaltung',
+			'#alt = Verwaltung' => '#alt = Lehrkräfte',
+		]));
+
+		self::assertSame(['Lehrkraft' => 'Verwaltung'], $saved['group-sync']['map']);
 	}
 
 	private function cacheFactory(bool $available): ICacheFactory {

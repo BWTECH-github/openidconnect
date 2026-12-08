@@ -155,7 +155,7 @@ class SettingsController extends Controller {
 			}
 		}
 		try {
-			$config = $this->buildConfig($params);
+			$config = $this->buildConfig($params, $bisher['group-sync']['map'] ?? []);
 		} catch (\InvalidArgumentException $e) {
 			return new JSONResponse([
 				'status' => 'error',
@@ -287,9 +287,13 @@ class SettingsController extends Controller {
 		}
 		$zeilen = [];
 		foreach ($map as $wert => $gruppe) {
-			$zeilen[] = $wert . ' = ' . $gruppe;
+			$zeilen[] = self::mapLine($wert, $gruppe);
 		}
 		return \implode("\n", $zeilen);
+	}
+
+	private static function mapLine($value, $group): string {
+		return $value . ' = ' . $group;
 	}
 
 	/**
@@ -297,23 +301,37 @@ class SettingsController extends Controller {
 	 * Zuordnung gehören zusammen, jede Zielgruppe muss es geben - beim
 	 * Anmelden entstehen keine neuen Gruppen.
 	 *
+	 * @param mixed $previousMap die bisher gespeicherte Zuordnung
 	 * @return array{claim: string, map: array<string, string>}|null
 	 */
-	private function buildGroupSync(array $params): ?array {
+	private function buildGroupSync(array $params, $previousMap = []): ?array {
 		$claim = $this->string($params, 'group-sync-claim');
+		// Eine Zeile, die die Seite unverändert zurückschickt, behält ihre
+		// Zuordnung: auch ein Wert mit „#“ am Anfang (sonst ein Kommentar, ging
+		// beim Speichern still verloren) und eine Gruppe mit „ = “ im Namen.
+		// Leerzeichen am Rand fallen wie beim Lesen einer Zeile weg.
+		$unchanged = [];
+		foreach (\is_array($previousMap) ? $previousMap : [] as $value => $group) {
+			if (\is_scalar($group)) {
+				$unchanged[\trim(self::mapLine($value, $group))] = [\trim((string)$value), \trim((string)$group)];
+			}
+		}
 		$map = [];
 		foreach (\preg_split('/\r\n|\r|\n/', (string)($params['group-sync-map'] ?? '')) ?: [] as $nr => $zeile) {
 			$zeile = \trim($zeile);
-			if ($zeile === '' || \str_starts_with($zeile, '#')) {
+			if (isset($unchanged[$zeile])) {
+				[$wert, $gruppe] = $unchanged[$zeile];
+			} elseif ($zeile === '' || \str_starts_with($zeile, '#')) {
 				continue;
+			} else {
+				// Getrennt wird am letzten „ = “ - so schreibt mapToText() jede Zeile -,
+				// sonst am letzten „=“. So bleiben Werte wie DNs (CN=…,OU=…) und
+				// Gruppennamen mit „=“ beim erneuten Speichern erhalten.
+				$stelle = \strrpos($zeile, ' = ');
+				$stelle = $stelle === false ? \strrpos($zeile, '=') : $stelle + 1;
+				$wert = $stelle === false ? '' : \trim(\substr($zeile, 0, $stelle));
+				$gruppe = $stelle === false ? '' : \trim(\substr($zeile, $stelle + 1));
 			}
-			// Getrennt wird am letzten „ = “ - so schreibt mapToText() jede Zeile -,
-			// sonst am letzten „=“. So bleiben Werte wie DNs (CN=…,OU=…) und
-			// Gruppennamen mit „=“ beim erneuten Speichern erhalten.
-			$stelle = \strrpos($zeile, ' = ');
-			$stelle = $stelle === false ? \strrpos($zeile, '=') : $stelle + 1;
-			$wert = $stelle === false ? '' : \trim(\substr($zeile, 0, $stelle));
-			$gruppe = $stelle === false ? '' : \trim(\substr($zeile, $stelle + 1));
 			if ($wert === '' || $gruppe === '') {
 				throw new \InvalidArgumentException($this->l10n()->t('Group mapping, line %1$s: use "value = group"', [(string)($nr + 1)]));
 			}
@@ -331,7 +349,7 @@ class SettingsController extends Controller {
 		return ['claim' => $claim, 'map' => $map];
 	}
 
-	private function buildConfig(array $params): array {
+	private function buildConfig(array $params, $previousGroupMap = []): array {
 		$config = [];
 
 		$config['provider-url'] = $this->requiredString($params, 'provider-url', $this->l10n()->t('Provider URL is required'));
@@ -374,7 +392,7 @@ class SettingsController extends Controller {
 		];
 		$config['auto-provision'] = $autoProvision;
 
-		$groupSync = $this->buildGroupSync($params);
+		$groupSync = $this->buildGroupSync($params, $previousGroupMap);
 		if ($groupSync !== null) {
 			$config['group-sync'] = $groupSync;
 		}

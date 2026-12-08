@@ -6,9 +6,18 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ## [3.1.2] - 2026-12-08
 
+### Sicherheit
+
+- Profilbild beim automatischen Anlegen eines Kontos: Im SaaS-Betrieb darf das Bild seit 3.1.1 nur von einer geprüften, öffentlichen Adresse kommen. Der Abruf hat den Namen aber noch einmal selbst aufgelöst, die Prüfung griff dort also nicht sicher. Jetzt geht er an die geprüfte Adresse, mit höchstens 5 MB und 10 Sekunden für den ganzen Abruf; Umleitungen folgt die App selbst (wie bisher höchstens fünf).
+
 ### Behoben
 
 - Gruppen vom Anbieter: Seit 3.1.1 ließ sich eine Zuordnung auf eine Gruppe mit „=“ im Namen (etwa „Lehrkraft = Klasse=5a“) nicht mehr speichern – die Verwaltung meldete eine Gruppe „5a“, die es nicht gibt. Die Zeile wird jetzt am letzten „ = “ getrennt (so zeigt die Seite sie an), ohne Leerzeichen wie bisher am letzten „=“. Werte mit „=“ wie DNs (`CN=Lehrer,OU=Schule = Lehrkräfte`) funktionieren weiter.
+- Gruppen vom Anbieter: Zeilen, die beim Speichern unverändert sind, behalten ihre Zuordnung. Vorher ging ein Wert mit „#“ am Anfang (nur über die config.php möglich) still verloren, weil die Seite ihn als Kommentar las, und eine Gruppe mit „ = “ im Namen wurde falsch getrennt.
+
+### Geändert
+
+- README: welcher Claim ein Konto sicher erkennt (E-Mail-Adressen, die der Anbieter nicht bestätigt hat, betreffen alle Konten), und hinter einem Proxy greift nur die Prüfung der Anbieter-Adresse, nicht die Bindung an sie.
 
 ## [3.1.1] - 2026-12-06
 

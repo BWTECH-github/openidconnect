@@ -116,8 +116,10 @@ public addresses: the host must resolve to public IPs only (IPv4 through the
 system resolver including `/etc/hosts`, IPv6 from DNS), the connection is
 pinned to all checked addresses, numeric host forms such as `2130706433` are
 refused and every redirect is checked the same way (`Authorization` is not
-sent on to another host). The connection setup may take 5 seconds; a failed
-discovery request is remembered for one minute. Default: on in owncloud.online
+sent on to another host). Behind a proxy (`proxy` in `config.php`) the proxy
+resolves the name itself, so the check applies but not the pinning. The
+connection setup may take 5 seconds; a failed discovery request is remembered
+for one minute. Default: on in owncloud.online
 SaaS, off everywhere else, so a self-hosted provider in the local network keeps
 working. `'openid-connect.outbound-allow' => ['idp.intern.example',
 '10.20.0.0/16']` allows single hosts or networks despite the check (provider
@@ -128,6 +130,21 @@ The settings page never shows stored secrets (`client-secret`,
 the stored value, and the generated configuration shows `********` instead
 (fill in the secret yourself when copying it). Without a client secret, tokens
 signed with HMAC (`HS256` …) are refused.
+
+### Which claim identifies the account
+
+The account is found through the claim in `search-attribute`. With `email`
+(the default) every account is only as safe as the provider's check of the
+address: in `mode` `userid` the address is taken as the user id (guests, for
+example, have their address as user id), in `mode` `email` the account with
+that address is used. The binding described under `allow-unverified-email`
+covers administrator and group administrator accounts only, needs
+`email_verified: false` and a `sub` from the provider and starts with the first
+such login. So let the provider verify addresses that users can change
+(Keycloak: *Verify email*, or users cannot edit their e-mail), or identify
+accounts by a claim users cannot change themselves (e.g. `preferred_username`
+when the provider does not let users edit it, `sub`, Entra ID `oid`), and limit
+`allowed-user-backends` to the backends the provider is responsible for.
 
 ### Auto provisioning
 
