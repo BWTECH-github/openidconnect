@@ -17,7 +17,8 @@
     "extra": {
         "patches": {
             "jumbojett/openid-connect-php": {
-                "Declare nullable parameters explicitly for PHP 8.4": "patches/jumbojett-openid-connect-php-php84-nullable.patch"
+                "Declare nullable parameters explicitly for PHP 8.4": "patches/jumbojett-openid-connect-php-php84-nullable.patch",
+                "Drop curl_close() (no effect since PHP 8.0, deprecated in PHP 8.5)": "patches/jumbojett-openid-connect-php-php85-curl-close.patch"
             }
         },
         "bamarni-bin": {

@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "22186b46ebc1e0eb2bdef0a2dabfd535",
+    "content-hash": "77262c4a0e08b88a53b8a28cc8c66b9d",
     "packages": [
         {
             "name": "cweagans/composer-patches",

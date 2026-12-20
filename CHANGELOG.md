@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
+## [3.1.3] - 2026-12-20
+
+### Fixed
+
+- PHP 8.5: The bundled OpenID Connect library no longer calls `curl_close()` (patch via composer-patches). The call has had no effect since PHP 8.0 and is deprecated in PHP 8.5, where every token request wrote a deprecation notice to the log.
+
 ## [3.1.2] - 2026-12-08
 
 ### Sicherheit

@@ -1,0 +1,15 @@
+Modified by BW-Tech GmbH for owncloud.online (PHP 8.5): curl_close() has had no effect since PHP 8.0
+and is deprecated in PHP 8.5, where every token request wrote a deprecation notice to the log.
+
+--- a/src/OpenIDConnectClient.php
++++ b/src/OpenIDConnectClient.php
+@@ -1436,9 +1436,6 @@
+             throw new OpenIDConnectClientException('Curl error: (' . curl_errno($ch) . ') ' . curl_error($ch));
+         }
+ 
+-        // Close the cURL resource, and free system resources
+-        curl_close($ch);
+-
+         return $output;
+     }
+ 
